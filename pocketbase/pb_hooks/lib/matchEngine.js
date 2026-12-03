@@ -1298,8 +1298,8 @@ function cosmetic(st, out, ctx, first) {
  * chance (real shot or penalty, or a cosmetic try or half-chance): presentation only, nothing real ever reads it.
  */
 var HC = {
-  after: 5, // minutes since the last chance before a half-chance may come
-  rate: 0.85, // per eligible minute once one is due
+  after: 4, // minutes since the last chance before a half-chance may come (5 before #217 added shots; 4 keeps 6–8 a match)
+  rate: 0.75, // per eligible minute once one is due (0.85 before #217)
   minAlong: 20, // the side in possession has the ball at least this far up the pitch
   kinds: [
     ["head", 0.4],

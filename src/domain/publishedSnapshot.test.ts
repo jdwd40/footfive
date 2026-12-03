@@ -53,13 +53,14 @@ describe("published calibration snapshots at shared timestamps", () => {
       ev.push(...eng.advanceTo(st, st.nextAt));
     }
     const real = ev.filter((e) => !e.cos);
-    const first = real.find((e) => e.seq === 447), last = real.find((e) => e.seq === 448);
+    // Found by timestamp, not seq: #215 half-chance rows (`cos`) also take transport seqs (447/448 before #215).
+    const fi = real.findIndex((e) => e.t === "coaching" && e.at === 626246), first = real[fi], last = real[fi + 1];
     expect(first).toMatchObject({ t: "coaching", at: 626246, st: { cs: ["balanced", "attack"] } });
     expect(last).toMatchObject({ t: "coaching", at: first.at, st: { cs: ["balanced", "balanced"] } });
     const snap = snapshotAtMinute(real, 85, odds.clockMinute, 6000);
     expect(snap).toEqual({ i: real.indexOf(last), t: last.at });
     const pub = openPublishedSnapshot(real, snap.t);
-    expect(real[pub.i].seq).toBe(448);
+    expect(real[pub.i].seq).toBe(last.seq);
     expect(real[pub.i].st.cs).toEqual(["balanced", "balanced"]);
   });
 });
