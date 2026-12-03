@@ -98,11 +98,11 @@ function claimConflict(tx, userId, teamId) {
 
 function fixtureCtx($app, fx, now) {
   var W = ws();
-  if (W.drawHidden($app, $app.findRecordById("shared_rounds", fx.get("round")), now)) {
+  var T = W.timing(W.requireWorld($app));
+  if (W.drawHidden($app.findRecordById("shared_rounds", fx.get("round")), T, now)) {
     throw new BadRequestError("Betting opens when the fixtures are announced.");
   }
   var teams = W.teamMap($app);
-  var T = W.timing(W.ensureWorld($app));
   var card = W.fixtureCard($app, fx, teams, now, T);
   var minute = card.st ? Math.floor(oddsMod.clockMinute(card.st.clk, card.at, now, card.minuteMs)) : 0;
   var cat = mkt.fixtureMarkets(
@@ -135,13 +135,14 @@ function fixtureMarkets($app, userId, fixtureId) {
 function wideMarkets($app, userId) {
   var W = ws();
   var now = Date.now();
+  var T = W.timing(W.requireWorld($app));
   var t = W.activeTournament($app);
   var managed = W.getManagerTeam($app, userId);
   var blocked = managed ? restriction(managed, "champion", null) : null;
   var out = { serverTimeMs: now, blocked: blocked, markets: [] };
   if (!t) return out;
   var round = W.currentRound($app, t.id);
-  if (!round || W.drawHidden($app, round, now)) return out;
+  if (!round || W.drawHidden(round, T, now)) return out;
   var teams = W.teamMap($app);
   var scheduledAt = W.parsePbDate(round.get("scheduled_at"));
   var preRound = round.get("status") === "scheduled" && now < scheduledAt;

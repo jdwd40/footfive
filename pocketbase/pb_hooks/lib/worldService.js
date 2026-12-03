@@ -152,6 +152,32 @@ function isSchemaReady($app) {
   return true;
 }
 
+/**
+ * Read-only lookup of the existing main world: null when the schema or the world row
+ * is missing. Never creates the world or repairs teams; projections use this, and
+ * initialisation stays on the write paths (bootstrap, tick/catch-up, commands).
+ */
+function findWorld($app) {
+  if (!isSchemaReady($app)) return null;
+  return one($app, "world", "key = 'main'");
+}
+
+var WORLD_UNAVAILABLE = "world_unavailable";
+/** Public body of the 503 a read route answers when no world exists (nothing is created). */
+var WORLD_UNAVAILABLE_BODY = { error: WORLD_UNAVAILABLE, message: "No FootFive world is available yet — nothing was created." };
+
+/** The existing world for a read view; throws world_unavailable when there is none. */
+function requireWorld($app) {
+  var w = findWorld($app);
+  if (!w) throw new Error(WORLD_UNAVAILABLE);
+  return w;
+}
+
+function isWorldUnavailable(err) {
+  return !!err && String(err.message || err).indexOf(WORLD_UNAVAILABLE) >= 0;
+}
+
+/** Write path: create the world if missing and bring team setup and kit colours in line. */
 function ensureWorld($app) {
   if (!isSchemaReady($app)) throw new Error("schema_not_ready");
   ensureTeams($app); // creates missing teams and re-syncs template colours onto existing ones (runs on every bootstrap, so colour edits in teams.js self-heal deployed DBs)
@@ -303,8 +329,9 @@ function getManagerTeam($app, userId) {
   return userId ? one($app, "proball_teams", "manager = {:u}", "", { u: userId }) : null;
 }
 
+/** Read-only: lists the teams as stored; setup and kit colours are repaired by ensureWorld only. */
 function listTeams($app) {
-  ensureTeams($app);
+  requireWorld($app);
   var teams = all($app, "proball_teams", "id != ''", "sort_order", {}, 50);
   var out = [];
   for (var i = 0; i < teams.length; i++) {
@@ -1216,10 +1243,13 @@ function drawVisibleAt(round, T) {
   return parsePbDate(round.get("scheduled_at")) - T.windowMs;
 }
 
-/** True while a pre-drawn championship's fixtures are still private (champion screen). */
-function drawHidden($app, round, now) {
+/**
+ * True while a pre-drawn championship's fixtures are still private (champion screen).
+ * The one draw-visibility rule for every view; T is timing() of the existing world.
+ */
+function drawHidden(round, T, now) {
   if (!round || round.get("status") !== "scheduled" || round.get("round_key") !== "r16") return false;
-  return (now || Date.now()) < drawVisibleAt(round, timing(ensureWorld($app)));
+  return (now || Date.now()) < drawVisibleAt(round, T);
 }
 
 /** Throttled tick for the /health designed-tick endpoint (one per second per process). */
@@ -1488,7 +1518,7 @@ function championView($app, t, teams) {
 /** Main screen state: champion → fixtures → live, all from server time. Read-only (review B3). */
 function liveView($app) {
   var now = Date.now();
-  var world = ensureWorld($app);
+  var world = requireWorld($app);
   var T = timing(world);
   var teams = teamMap($app);
   var t = activeTournament($app);
@@ -1507,7 +1537,7 @@ function liveView($app) {
     nextChampionshipAt: null,
   };
   var round = t ? currentRound($app, t.id) : null;
-  var hidden = drawHidden($app, round, now);
+  var hidden = drawHidden(round, T, now);
   if (!t || hidden) {
     // Champion celebration: the next draw exists but stays private until the window opens.
     var start = t ? parsePbDate(t.get("starts_at")) : nextStartMs(world);
@@ -1560,12 +1590,12 @@ function matchView($app, fixtureId, sinceSeq, userId, throughMs) {
   var now = Date.now();
   sinceSeq = Math.max(0, sinceSeq || 0);
   throughMs = typeof throughMs === "number" && isFinite(throughMs) && throughMs >= 0 ? Math.min(now, throughMs) : now;
-  var world = ensureWorld($app);
+  var world = requireWorld($app);
   var T = timing(world);
   var teams = teamMap($app);
   var fx = $app.findRecordById("shared_fixtures", fixtureId);
   var round = $app.findRecordById("shared_rounds", fx.get("round"));
-  if (drawHidden($app, round, now)) throw new Error("fixture not announced");
+  if (drawHidden(round, T, now)) throw new Error("fixture not announced");
   var card = fixtureCard($app, fx, teams, throughMs, T);
   var managed = getManagerTeam($app, userId);
   var side = managed ? (managed.id === fx.get("home_team") ? "home" : managed.id === fx.get("away_team") ? "away" : null) : null;
@@ -1734,8 +1764,7 @@ function scoreboardCard($app, fx, teams, now, T) {
  * the caller reports "unavailable" and nothing is created.
  */
 function publicScoreboard($app) {
-  if (!isSchemaReady($app)) return null;
-  var world = one($app, "world", "key = 'main'");
+  var world = findWorld($app);
   if (!world) return null;
   var now = Date.now();
   var T = timing(world);
@@ -1754,13 +1783,7 @@ function publicScoreboard($app) {
     fixturesAt: null,
   };
   var round = t ? currentRound($app, t.id) : null;
-  // Same hidden-draw rule as drawHidden(), evaluated against the existing world
-  // record (drawHidden itself calls ensureWorld, which is a write path).
-  var hidden =
-    round &&
-    round.get("status") === "scheduled" &&
-    round.get("round_key") === "r16" &&
-    now < drawVisibleAt(round, T);
+  var hidden = drawHidden(round, T, now);
   if (!t || hidden) {
     // Champion gap: latest final stays visible; the unannounced draw never leaks.
     var start = t ? parsePbDate(t.get("starts_at")) : nextStartMs(world);
@@ -1908,7 +1931,8 @@ function ensureUserCredits($app, userId) {
 
 /** Personal context: wallet, team, next fixture. Read-only (review B3). */
 function worldSnapshot($app, userId) {
-  var world = ensureWorld($app);
+  var now = Date.now();
+  var world = requireWorld($app);
   var T = timing(world);
   var managed = getManagerTeam($app, userId);
   // Credits are set at signup/admin-creation; read them, never grant on a GET.
@@ -1920,7 +1944,7 @@ function worldSnapshot($app, userId) {
   }
   var t = activeTournament($app);
   var round = t ? currentRound($app, t.id) : null;
-  if (drawHidden($app, round)) {
+  if (drawHidden(round, T, now)) {
     t = null; // next championship drawn but not announced yet
     round = null;
   }
@@ -1970,6 +1994,10 @@ function applyBetweenRoundToWaiting($app, adminId, reason) {
 if (typeof module !== "undefined") {
   module.exports = {
     ensureWorld: ensureWorld,
+    findWorld: findWorld,
+    requireWorld: requireWorld,
+    isWorldUnavailable: isWorldUnavailable,
+    WORLD_UNAVAILABLE_BODY: WORLD_UNAVAILABLE_BODY,
     isSchemaReady: isSchemaReady,
     ensureTeams: ensureTeams,
     tick: tick,

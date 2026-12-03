@@ -96,29 +96,10 @@ async function main() {
       await sleep(500);
       h = await (await fetch(`${BASE}/api/footfive/health`)).json();
     }
-    // If still not ready, create a temp user and hit /world (ensures world)
-    if (!h.worldAvailable) {
-      const email = `boot_${Date.now()}@test.local`;
-      await fetch(`${BASE}/api/collections/users/records`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          password: "testpass99",
-          passwordConfirm: "testpass99",
-          display_name: "boot",
-        }),
-      });
-      const auth = await (
-        await fetch(`${BASE}/api/collections/users/auth-with-password`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ identity: email, password: "testpass99" }),
-        })
-      ).json();
-      await fetch(`${BASE}/api/footfive/world`, {
-        headers: { Authorization: auth.token },
-      });
+    // Still not ready: keep polling the designed tick (throttled to 1/s). Reads such as
+    // /world never create the world (issue #236).
+    for (let i = 0; i < 10 && !h.worldAvailable; i++) {
+      await sleep(1100);
       h = await (await fetch(`${BASE}/api/footfive/health`)).json();
     }
     assert(h.worldAvailable, "worldAvailable after bootstrap");
