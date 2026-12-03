@@ -414,8 +414,8 @@ export function frameAt(scene: Scene, t: number, lineups: Lineups | null, sentOf
       p.y += Math.cos(nowMs / IDLE_TAU + ph) * IDLE_AMP * 0.5;
     }
   }
-  // Open play only: walks, penalties and the shootout (every scene with a set-piece window) keep their choreography.
-  if (!scene.cam && !WALK_OFF.has(scene.type) && !WALK_ON.has(scene.type)) spaceOut(players, pinned, possession(scene) ?? "home");
+  // Open play only: walks, penalties and the shootout (every scene with a set-piece end) keep their choreography.
+  if (scene.setPieceGoal === undefined && !WALK_OFF.has(scene.type) && !WALK_ON.has(scene.type)) spaceOut(players, pinned, possession(scene) ?? "home");
   const ownMs = elapsedMs != null ? elapsedMs : t * scene.ms;
   const ownFlash = scene.flash && (!transientFlash(scene) || ownMs < scene.ms + LINGER_MS) ? scene.flash : null;
   const flash = lingers(prevScene, scene, t) ? prevScene!.flash! : ownFlash;
@@ -444,7 +444,7 @@ export function frameAt(scene: Scene, t: number, lineups: Lineups | null, sentOf
       players.filter((p) => p.side === side).forEach((p, i) => {
         const ang = (Math.PI * (i - 2)) / 6 + (side === "home" ? Math.PI : 0); // five on a ±60° arc, home facing away across the spot
         const ring: Pt = [50 + 6 * Math.cos(ang), 32 + 6 * Math.sin(ang)];
-        const end: Pt = p.gk ? [97, side === lineGk ? 32 : 39] : [side === "home" ? 56 : 60, 17 + i * 6]; // inside the penalty window (x ≥ 48 + label margin)
+        const end: Pt = p.gk ? [97, side === lineGk ? 32 : 39] : [side === "home" ? 56 : 60, 17 + i * 6]; // keepers at the shootout end; the rest in two rows in that half, clear of the box
         [p.x, p.y] = t < 0.35 ? sample([[p.x, p.y], ring], seg(0, 0.35)) : t < 0.7 ? ring : sample([ring, end], seg(0.7, 1));
       });
     }
@@ -557,8 +557,8 @@ function layout(scene: Scene, t: number, lineups: Lineups | null, sentOff?: Set<
   }
   if (at) return { ball, players, unlabelled: [] as Actor[], ref: undefined };
   // Penalty: everyone who isn't taking or saving lines the edge of the D, home and away alternating.
-  if (scene.cam && PEN_ARC.has(scene.type)) {
-    const x = scene.cam[0] + scene.cam[2] / 2 > 50 ? 80 : 20; // which end the set-piece window is at
+  if (scene.setPieceGoal !== undefined && PEN_ARC.has(scene.type)) {
+    const x = scene.setPieceGoal === 100 ? 80 : 20; // the edge of the D at the set piece's end
     const named = new Set(scene.actors.map((a) => (a.keeper ? a.side + ":gk" : a.label)));
     const free = (side: Side) => players.filter((p) => !named.has(p.gk ? side + ":gk" : short(p.name)) && p.side === side);
     const h = free("home");

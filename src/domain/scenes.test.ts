@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { FULL_CAM, penRefSpot, sample, sampleN, sceneFor, short, type Cam, type Pt, type Scene } from "./scenes";
+import { penRefSpot, sample, sampleN, sceneFor, short, type Pt, type Scene } from "./scenes";
 import type { MatchEvent } from "../lib/pocketbase";
 
 const require = createRequire(import.meta.url);
@@ -30,8 +30,9 @@ function events(n = 120, from = 0): MatchEvent[][] {
 
 const inMouth = (y: number) => y >= 27.5 && y <= 36.5;
 const end = (s: Scene): Pt => s.ball[s.ball.length - 1];
-/** Penalty camera at the x=100 end: 56 wide at the full-pitch aspect, centred on y=32, pushed left to the right-hand margin (104). */
-const PEN_HOME: Cam = [48, 32 - (56 * 77) / 108 / 2, 56, (56 * 77) / 108];
+/** #234: the canonical goal line a set piece is taken at: the awarded side's attacked goal in-match, always x=100 in a shootout. */
+const SET_PIECE = new Set(["penalty_awarded", "penalty_setup", "shootout_start", "shootout_setup", "penalty_goal", "penalty_saved", "penalty_missed", "penalty_woodwork", "shootout_kick", "shootout_end"]);
+const setPieceGoal = (e: MatchEvent) => (e.t.startsWith("shootout") || e.side !== "away" ? 100 : 0);
 
 describe("highlight scenes agree with the simulation", () => {
   const matches = events();
@@ -238,11 +239,11 @@ describe("highlight scenes agree with the simulation", () => {
     expect(sceneFor(cel, [102, 32], 1000)!.ms).toBe(2600);
   });
 
-  it("penalties get a broadcast camera on the attacked end; the kick keeps its secret until the strike", () => {
+  it("penalties name the attacked end; the kick keeps its secret until the strike", () => {
     const kicks = all.filter((e) => e.t === "shootout_kick");
     for (const e of kicks.slice(0, 10)) {
       const s = sceneFor(e, [50, 32], 15000)!;
-      expect(s.cam).toEqual(PEN_HOME);
+      expect(s.setPieceGoal).toBe(100);
       expect(s.flashAt).toBe(0.75);
       // Ball still on the spot and keeper still central at half-time: nothing gives the outcome away.
       expect(sample(s.ball, 0.5)).toEqual([89, 32]);
@@ -251,36 +252,35 @@ describe("highlight scenes agree with the simulation", () => {
       if (e.pen!.outcome === "goal") expect(x).toBeGreaterThan(100);
     }
     const awayPen = all.find((e) => e.t === "penalty_awarded" && e.side === "away")!;
-    expect(sceneFor(awayPen, [50, 32], 15000)!.cam).toEqual([-4, PEN_HOME[1], 56, PEN_HOME[3]]); // mirrored, clamped to the left margin
+    expect(sceneFor(awayPen, [50, 32], 15000)!.setPieceGoal).toBe(0); // the away side attacks x=0
     const setup = all.find((e) => e.t === "shootout_setup")!;
     const ss = sceneFor(setup, [50, 32], 15000)!;
-    expect(ss.cam).toEqual(PEN_HOME);
+    expect(ss.setPieceGoal).toBe(100);
     expect(ss.pens).toEqual([setup.st.so!.h, setup.st.so!.a]);
     const so = all.find((e) => e.t === "shootout_end")!;
-    expect(sceneFor(so, [50, 32], 15000)!.cam).toEqual(PEN_HOME);
-    expect(sceneFor(all.find((e) => e.t === "pass")!, [50, 32], 15000)!.cam).toBeUndefined();
+    expect(sceneFor(so, [50, 32], 15000)!.setPieceGoal).toBe(100);
+    expect(sceneFor(all.find((e) => e.t === "pass")!, [50, 32], 15000)!.setPieceGoal).toBeUndefined();
   });
 
-  it("every camera window keeps the full-pitch aspect ratio, so zooming never changes the SVG's height", () => {
-    const ratio = FULL_CAM[2] / FULL_CAM[3];
-    let n = 0;
-    for (const m of matches.slice(0, 20)) {
+  it("every penalty and shootout scene names its canonical end, whatever the half; open play names none (#234)", () => {
+    const seen = new Set<string>();
+    for (const m of matches) {
       let prev: Pt = [50, 32];
       for (const e of m) {
         const s = sceneFor(e, prev, 15000);
         if (!s) continue;
         prev = end(s);
-        if (!s.cam) continue;
-        n++;
-        expect(Math.abs(s.cam[2] / s.cam[3] - ratio), `${e.t} #${e.seq}`).toBeLessThan(0.01);
-        expect(s.cam[2], `${e.t} #${e.seq}`).toBe(56); // the box and the goal fit
-        expect(s.cam[0]).toBeGreaterThanOrEqual(FULL_CAM[0]); // inside the full-pitch margins
-        expect(s.cam[0] + s.cam[2]).toBeLessThanOrEqual(FULL_CAM[0] + FULL_CAM[2]);
-        expect(s.cam[1]).toBeGreaterThanOrEqual(FULL_CAM[1]);
-        expect(s.cam[1] + s.cam[3]).toBeLessThanOrEqual(FULL_CAM[1] + FULL_CAM[3]);
+        if (!SET_PIECE.has(e.t)) {
+          expect(s.setPieceGoal, `${e.t} #${e.seq}`).toBeUndefined();
+          continue;
+        }
+        // Canonical coordinates never change with the half (Pitch reflects the drawing), so the end follows the side alone.
+        expect(s.setPieceGoal, `${e.t} #${e.seq} ${e.side} ${e.st?.ph}`).toBe(setPieceGoal(e));
+        seen.add(`${e.t.startsWith("shootout") ? "shootout" : e.side}:${e.st?.ph}`);
       }
     }
-    expect(n).toBeGreaterThan(20);
+    // Both sides' penalties in both halves, and the shootout.
+    for (const k of ["home:first_half", "away:first_half", "home:second_half", "away:second_half", "shootout:shootout"]) expect([...seen], k).toContain(k);
   });
 
   it.each(["foul", "yellow_card", "red_card"])("the %s referee approaches, stops near the offender and holds his position, including at pitch edges", (type) => {
@@ -338,9 +338,10 @@ describe("highlight scenes agree with the simulation", () => {
       expect(Math.abs(spot[1] - 32)).toBeGreaterThanOrEqual(8); // off the spot→goal line and the mouth (y 28..36)
       expect(Math.abs(spot[0] - line)).toBeGreaterThanOrEqual(12); // not in the goal area
       expect(Math.hypot(spot[0] - penSpot, spot[1] - 32)).toBeGreaterThan(9); // clear of the spot and the run-up
-      // Inside the penalty camera, so he is seen holding still rather than popping in and out.
-      const [cx, cy, cw, ch] = s.cam!;
-      expect(spot[0] > cx + 2 && spot[0] < cx + cw - 2 && spot[1] > cy + 2 && spot[1] < cy + ch - 2, `${e.t} in cam`).toBe(true);
+      // At the set piece's own end, beside the box (16.5 deep, y 12..52), so he is seen holding still by the kick.
+      expect(s.setPieceGoal).toBe(line);
+      expect(Math.abs(spot[0] - line), `${e.t} at its end`).toBeLessThanOrEqual(16.5);
+      expect(spot[1] >= 12 && spot[1] <= 52, `${e.t} beside the box`).toBe(true);
       // Ball never comes within 4 of him.
       for (let t = 0; t <= 1.0001; t += 0.02) expect(Math.hypot(...(sample(s.ball, t).map((v, i) => v - spot[i]) as [number, number])), `${e.t} #${e.seq} ball`).toBeGreaterThan(4);
     }

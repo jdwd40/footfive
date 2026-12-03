@@ -186,7 +186,7 @@ describe("a backward midfield pass is a lay-off, then a forward release (FF-69)"
       key: `${e.seq}`, seq: e.seq, type: "pass", side: e.side, who: e.p, caption: e.text, score: e.st.sc, phase: e.st.ph,
     });
     expect(s.flash ?? null).toBeNull();
-    for (const k of ["impact", "won", "focus", "cam"] as const) expect(s[k], k).toBeUndefined();
+    for (const k of ["impact", "won", "focus", "setPieceGoal"] as const) expect(s[k], k).toBeUndefined();
     expect(s.actors.filter((a) => a.label).map((a) => [a.side, a.label])).toEqual([[e.side, short(e.p)], [e.side, short(e.p2)]]);
     // Two touches take longer than one pass, at every pace.
     for (const minuteMs of [15000, 8000]) expect(scene(e, minuteMs).ms).toBeGreaterThan(sceneFor({ ...e, t: "build_up" }, e.from as Pt, minuteMs)!.ms);
