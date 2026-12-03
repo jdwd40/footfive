@@ -8,6 +8,13 @@
  * fixture's match_events and flags the summary; summary content, match state, lineups,
  * records, bets and coaching history are kept.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
 var PAGE = 50;
 var DIAG = 50;
 var DAY_MS = 24 * 60 * 60 * 1000;
@@ -38,11 +45,6 @@ var ELIGIBLE =
 var EXPIRED_SCAN =
   "tactical_scans.created = strftime('%Y-%m-%d %H:%M:%fZ', tactical_scans.created)" +
   " AND tactical_scans.created < {:cutoff}";
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
-}
 
 function getRetentionDays($app) {
   try {

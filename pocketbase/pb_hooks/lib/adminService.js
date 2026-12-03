@@ -1,6 +1,15 @@
 /**
  * Administrator operations — role-checked by routes.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
+var one = pbUtil.one;
+var listParam = pbUtil.listParam;
 var balMod, mgmtMod, betMod;
 try {
   balMod = require(__hooks + "/lib/balance.js");
@@ -16,11 +25,6 @@ var BALANCE = balMod.BALANCE;
 /** Suffix keeping same-millisecond admin ledger keys distinct (keys are unique). */
 function uniq() {
   return Math.random().toString(36).slice(2, 10);
-}
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
 }
 
 function audit($app, adminId, action, targetType, targetId, before, after, reason, ok) {
@@ -55,8 +59,7 @@ function requireAdmin(auth) {
  * demoted by a concurrent request can no longer act (review B19).
  */
 function requireFreshAdmin(txApp, adminId) {
-  var rows = txApp.findRecordsByFilter("users", "id = {:id}", "", 1, 0, { id: adminId });
-  requireAdmin(rows && rows.length ? rows[0] : null);
+  requireAdmin(one(txApp, "users", "id = {:id}", "", { id: adminId }));
 }
 
 function activeAdminCount(txApp) {
@@ -174,15 +177,6 @@ function overview($app) {
       }
     })(),
   };
-}
-
-function listParam(v, def, max, msg) {
-  if (v == null || v === "") return def;
-  var s = String(v);
-  if (!/^\d{1,7}$/.test(s)) throw new BadRequestError(msg);
-  var n = parseInt(s, 10);
-  if (n < 1 || n > max) throw new BadRequestError(msg);
-  return n;
 }
 
 /**

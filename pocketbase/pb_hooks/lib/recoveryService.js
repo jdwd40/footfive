@@ -1,25 +1,20 @@
 /**
  * Stall detection and safe recovery for shared world progression.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
+var parsePbDate = pbUtil.parsePbDate;
 function loadWorldMod() {
   try {
     return require(__hooks + "/lib/worldService.js");
   } catch (e) {
     return require("./worldService.js");
   }
-}
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
-}
-
-function parsePbDate(v) {
-  if (v == null || v === "") return NaN;
-  if (Object.prototype.toString.call(v) === "[object Date]") return v.getTime();
-  var s = String(v).trim().replace(" ", "T");
-  if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) s += "Z";
-  return new Date(s).getTime();
 }
 
 function getThreshold($app) {
