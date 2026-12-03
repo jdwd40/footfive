@@ -188,12 +188,18 @@ const summary = (st: State, events: Ev[]) => ({ score: st.score, winner: st.winn
 // #217 re-pin (408d73e7… → 0e9d0171…): the more-shots balance tuning intentionally changes seeded outcomes; see docs/balance-217.md.
 // #218 re-pin (0e9d0171… → b6e1cb08…): final-third turnovers add RNG draws and so change seeded outcomes; see docs/balance-218.md.
 // #219 re-pin (b6e1cb08… → 1437a038…): late urgency, counter-attacks and rebounds change seeded outcomes; see docs/balance-219.md.
-const BASELINE = "1437a0386ef55a889c5db63d3a79ecb0fad9e813f2526cb8d51d3b7e0a143a29";
+// #213 (after #219) re-pins 1437a038… → 4c1e9c11…: more cosmetic rows (`cos: 1`) move the goals' transport `seq`. With each goal
+// numbered among the real rows only, the summary is the pre-#213 engine's (REAL_ROWS), so nothing else changed.
+const BASELINE = "4c1e9c11f7246d58b217254b54dfa5569718f983c4234cc8ea254b5e25a62df7";
+const REAL_ROWS = "8b33a9cf38715325fcd8cda853ec81fc9006da56486e24c3002644b01a3d7fc4";
 
 describe("seeded matches (issue #84)", () => {
   it("outcomes, scorelines and official stats are the pre-change engine's", () => {
     const sha = createHash("sha256").update(JSON.stringify(runs.map(({ st, events }) => summary(st, events)))).digest("hex");
     expect(sha).toBe(BASELINE);
+    const real = (events: Ev[]) => events.filter((e) => !e.cos);
+    const realRows = runs.map(({ st, events }) => ({ ...summary(st, real(events)), goals: real(events).flatMap((e, i) => (e.t === "goal" || e.t === "penalty_goal" ? [[i, e.side, e.p]] : [])) }));
+    expect(createHash("sha256").update(JSON.stringify(realRows)).digest("hex"), "goals numbered among real rows").toBe(REAL_ROWS);
   });
 
   it("rendering commentary after every step changes nothing in the match", () => {

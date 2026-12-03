@@ -73,10 +73,12 @@ describe("balanced v balanced manual matches are unchanged by #133", () => {
   // #219 game state (urgency, counters, rebounds, saveBase 0.59) deliberately re-pins all three; see docs/balance-219.md.
   // #229 changes published danger flags only; score/event-count/RNG assertions stay fixed. See docs/balance-229.md.
   // #228 adds the current published stance only; scores/RNG/event counts remain fixed. See docs/balance-228.md.
+  // #213 re-pins all three `hash`es (11: c719dd68… → 2126ca5f…, 12: 06ec479f… → 539e4cc3…, 13: aa780e3a… → dbce7a2e…): midfield passes are placed from the ball's spot, with the same draws.
+  // `unplaced` — every event without its `ball`/`from`/`target` — is the pre-#213 engine's (#228 head).
   const GOLDEN = [
-    { seed: 11, h: 0, a: 15, rc: 2296, score: [3, 2], events: 409, hash: "c719dd689ed8fa02268e5a8ff1b3dc6919249588b85c9f6426883a40916bf912" },
-    { seed: 12, h: 5, a: 6, rc: 2416, score: [1, 0], events: 418, hash: "06ec479f956bae0ac8ee4daa03f626ccf52a8fa24aada670c7f3431bfc72def8" },
-    { seed: 13, h: 9, a: 2, rc: 3173, score: [1, 1], events: 564, hash: "aa780e3aff5070f381243a6bdb45f1490d9aadb7a5659a80b044a0ac747d0677" },
+    { seed: 11, h: 0, a: 15, rc: 2296, score: [3, 2], events: 409, hash: "2126ca5f63cd8d686d92467e98a05e02e4af24cf3c9b3c40ad7f201a92c0d4d6", unplaced: "7a233ecb72a0ae4721fe2bb2e670561be9727bf6660fdf3a36dd65d5570513c6" },
+    { seed: 12, h: 5, a: 6, rc: 2416, score: [1, 0], events: 418, hash: "539e4cc37d430e3da7c6a16225efff8fe1332b3f58a91c458cc6db43b7e58bac", unplaced: "36b39b1157691fa49b71b829d59b07cede04c3c356cbbac6cffd06dd5934fc3d" },
+    { seed: 13, h: 9, a: 2, rc: 3173, score: [1, 1], events: 564, hash: "dbce7a2ebb10eceec1c8d0d72f7753c60ff20f447bf2c0d496dcc2380bc630fc", unplaced: "6b27c3896ffbb209054860d68504388f8b873b98d41f0cf9109361fde9bfd8d5" },
   ];
 
   it.each(GOLDEN)("seed $seed reproduces the identical event stream, score and RNG count", (g) => {
@@ -85,6 +87,7 @@ describe("balanced v balanced manual matches are unchanged by #133", () => {
     expect(st.rc).toBe(g.rc);
     expect(st.score).toEqual(g.score);
     expect(ev).toHaveLength(g.events);
+    expect(hash(ev.map(({ ball: _b, from: _f, target: _t, ...rest }: Record<string, unknown>) => rest)), "events without positions").toBe(g.unplaced);
     expect(hash(ev)).toBe(g.hash);
   });
 
