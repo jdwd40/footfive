@@ -96,7 +96,8 @@ export function shapeAt(i: number, bx: number, by: number, attacking: boolean, d
     }
     const x = clamp(Math.min(ax + (bx - ax) * 0.45, bx - 5), 4, 80);
     const y = ay + (by - ay) * 0.3;
-    // #216: a side protecting a lead drops deeper off the ball too (never past its own keeper's spot).
+    // #216: its defenders drop deeper off the ball too when protecting a lead (never past their keeper's spot); the forwards keep
+    // #213's screen upfield of the ball.
     return [urge === "sit" ? Math.max(Math.min(x, 6), x - URGE_SIT) : x, clamp(y, 2, 62)];
   }
   return [clamp(ax + (bx - ax) * 0.3, 1, 99), clamp(ay + (by - ay) * 0.3, 2, 62)];
