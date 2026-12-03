@@ -259,8 +259,9 @@ describe("cosmetic rows (issue #73)", () => {
     }
   });
 
-  it("spectacle stays moderate: five to ten extra attempts a match at the live pace (real shots: about 20); none at a 1 s test pace", () => {
-    // #213: midfield play now reaches the opposition half, where attempts are allowed, and the rate is 0.5 (was 0.3; 2–4 a match).
+  it("spectacle stays moderate: five to ten extra attempts a match at an 8 s snapshot (real shots: about 20); none at a 1 s test pace", () => {
+    // #213: midfield play now reaches the opposition half, where attempts are allowed, and the rate is 0.5 (was 0.3: about 2 a match
+    // after #217–#219). These matches run at the legacy 8 s snapshot (LIVE), not the 6 s live pace; the mean here is 6.81.
     const per = all.map((events) => events.filter((e) => cosmetic(e) && e.t === "shot").length);
     const mean = per.reduce((a, b) => a + b, 0) / per.length;
     expect(mean).toBeGreaterThan(5);

@@ -1166,7 +1166,7 @@ function bounce(st, out, ctx, f, side, chain) {
  * before nextAt and never touch ctx.pause, so no real event moves; stats, score, danger, markets and outcomes are untouched.
  */
 var COS = {
-  rate: 0.5, // chance per eligible minute: about six extra attempts a match at the live pace (real shots: about 16; #213, was 0.3)
+  rate: 0.5, // chance per eligible minute: about six or seven extra attempts a match at an 8 s snapshot (real shots: about 20 after #217–#219; #213, was 0.3)
   minAlong: 45, // the side in possession has the ball at least this far up the pitch (its attacking direction)
   missShare: 0.6, // otherwise blocked
   // Spacing in fractions of a minute, as a real move: after the last real event, to the result, back off the boards, and
@@ -1300,8 +1300,8 @@ function cosmetic(st, out, ctx, first) {
  * chance (real shot or penalty, or a cosmetic try or half-chance): presentation only, nothing real ever reads it.
  */
 var HC = {
-  after: 4, // minutes since the last chance before a half-chance may come (5 before #217 added shots; 4 keeps 6–8 a match)
-  rate: 0.75, // per eligible minute once one is due (0.85 before #217)
+  after: 4, // minutes since the last chance before a half-chance may come (5 before #217 added shots)
+  rate: 0.95, // per eligible minute once one is due (0.85 before #217/#213 added shots and cosmetic tries, which count as chances)
   minAlong: 20, // the side in possession has the ball at least this far up the pitch
   kinds: [
     ["head", 0.4],
