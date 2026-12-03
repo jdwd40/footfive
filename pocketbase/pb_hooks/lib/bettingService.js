@@ -201,136 +201,197 @@ function semisPrice(odds, ids) {
 
 // ------------------------------------------------------------------ placement
 
+/** Throw the BadRequestError `msg`, if there is one. */
+function rejectIf(msg) {
+  if (msg) throw new BadRequestError(msg);
+}
+
+/** Pure: the request fields of a bet body. `error` is set when the request id is missing. */
+function betRequest(userId, body) {
+  var requestId = String(body.requestId || "").slice(0, 64);
+  return {
+    market: String(body.market || ""),
+    selection: String(body.selection || ""),
+    fixtureId: String(body.fixtureId || ""),
+    key: "bet:" + userId + ":" + requestId,
+    error: requestId ? null : "Missing request id",
+  };
+}
+
+/** Pure: the stake and the odds the user confirmed, or the first error. */
+function betTerms(body) {
+  var vs = mkt.validStake(body.stake);
+  if (vs.error) return { error: vs.error };
+  var confirmed = Number(body.odds);
+  if (!(confirmed >= 1.01)) return { error: "Missing confirmed odds" };
+  return { stake: vs.stake, confirmed: confirmed, error: null };
+}
+
+/** Pure: a fixture-market quote from the priced catalogue selection. */
+function fixtureQuote(fx, c, found, selection) {
+  return {
+    odds: found.odds,
+    fixture: fx,
+    seq: c.seq,
+    selection: selection,
+    label: c.card.home.abbreviation + " v " + c.card.away.abbreviation + " · " + found.market.title + ": " + found.sel.label,
+  };
+}
+
+/** Pure: why an open wide market `wm` is missing, or null. */
+function wideClosedError(wm, market) {
+  if (wm) return null;
+  else if (market === "round_first") return "This market closes at kick-off";
+  return "Championship markets close when the Round of 16 kicks off";
+}
+
+/** Pure: the priced round-first or champion selection of `wm`, or an error. */
+function wideSelection(wm, selection) {
+  var s = wm.sel.filter(function (x) {
+    return x.id === selection;
+  })[0];
+  return s && s.odds ? { odds: s.odds, selection: selection, label: wm.title + ": " + s.label } : { error: "Selection unavailable" };
+}
+
+/** Pure: the semi-finalists pick for normalised `ids`; `abbr(id)` names a team. */
+function semisPick(odds, ids, abbr) {
+  var p = semisPrice(odds, ids);
+  return {
+    odds: p,
+    selection: ids.join(","),
+    label: "Semi-finalists: " + ids.map(abbr).join(", "),
+    error: p ? null : "Selection unavailable",
+  };
+}
+
+/** Pure: an odds-changed rejection when the server price is worse than the confirmed one. */
+function oddsChangedError(odds, confirmed) {
+  return odds + 1e-9 < confirmed ? "Odds changed to " + odds.toFixed(2) + ". Review and confirm again." : null;
+}
+
+/** Pure: why a priced fixture bet can no longer be placed at placedAt, or null. */
+function fixtureBetClosed(cur, priced, placedAt) {
+  if ((cur ? cur.seq : 0) !== priced.seq) return "Match moved on — prices updated. Review and confirm again.";
+  var kick = ws().parsePbDate(priced.fixture.get("scheduled_at"));
+  if (priced.fixture.get("status") === "scheduled" && placedAt >= kick) return "Kick-off in progress — try again in a moment.";
+  return null;
+}
+
+/** Pure: why a round-wide market on round record `r` is closed at placedAt, or null. */
+function roundBetClosed(r, placedAt) {
+  if (r.get("status") !== "scheduled" || placedAt >= ws().parsePbDate(r.get("scheduled_at"))) return "This market has closed";
+  return null;
+}
+
+/** Pure: the shared_bets fields, in write order, as [field, value] pairs. */
+function betFields(userId, req, priced, stake, placedAt) {
+  var market = req.market;
+  var selection = priced.selection;
+  var f = [["user", userId]];
+  if (priced.fixture) {
+    f.push(["fixture", priced.fixture.id], ["round", priced.fixture.get("round")], ["tournament", priced.fixture.get("tournament")]);
+  } else {
+    f.push(["round", priced.round.id], ["tournament", priced.tournament.id]);
+  }
+  if (market === "winner" && priced.fixture) {
+    f.push(["selection_team", selection === "home" ? priced.fixture.get("home_team") : priced.fixture.get("away_team")]);
+  }
+  if ((market === "champion" || market === "round_first") && selection) f.push(["selection_team", selection]);
+  return f.concat([
+    ["market", market],
+    ["selection", selection],
+    ["label", priced.label + " @ " + priced.odds.toFixed(2)],
+    ["stake", stake],
+    ["odds", priced.odds],
+    ["status", "open"],
+    ["settled", false],
+    ["placed_ms", placedAt],
+    ["idempotency_key", req.key],
+  ]);
+}
+
+function priceFixtureBet($app, req, managed, now) {
+  var fx = $app.findRecordById("shared_fixtures", req.fixtureId);
+  rejectIf(restriction(managed, req.market, fx));
+  var c = fixtureCtx($app, fx, now);
+  var found = mkt.findSelection(c.cat, req.market, req.selection);
+  rejectIf(found.closed);
+  return fixtureQuote(fx, c, found, req.selection);
+}
+
+function priceSemis($app, W, t, selection) {
+  var odds = W.readJson(t, "odds_json", null);
+  var norm = mkt.normaliseSemis(selection, odds.quarters);
+  rejectIf(norm.error);
+  var teams = W.teamMap($app);
+  return semisPick(odds, norm.ids, function (id) {
+    return W.teamPublic(teams[id]).abbreviation;
+  });
+}
+
+function priceWideBet($app, W, userId, req, managed) {
+  rejectIf(restriction(managed, req.market, null));
+  var wm = wideMarkets($app, userId).markets.filter(function (x) {
+    return x.key === req.market;
+  })[0];
+  rejectIf(wideClosedError(wm, req.market));
+  var t = W.activeTournament($app);
+  var round = W.currentRound($app, t.id);
+  var pick = req.market === "semis" ? priceSemis($app, W, t, req.selection) : wideSelection(wm, req.selection);
+  rejectIf(pick.error);
+  return { odds: pick.odds, round: round, tournament: t, selection: pick.selection, label: pick.label };
+}
+
+function priceBet($app, W, userId, req, managed, now) {
+  if (FIXTURE_MARKETS.indexOf(req.market) >= 0) return priceFixtureBet($app, req, managed, now);
+  if (WIDE_MARKETS.indexOf(req.market) >= 0) return priceWideBet($app, W, userId, req, managed);
+  throw new BadRequestError("Unknown market");
+}
+
+function marketClosedError(tx, W, priced, placedAt) {
+  // Nothing may have been published since we priced the market.
+  if (priced.fixture) return fixtureBetClosed(W.lastPublished(tx, priced.fixture.id, placedAt), priced, placedAt);
+  return roundBetClosed(tx.findRecordById("shared_rounds", priced.round.id), placedAt);
+}
+
+/** Inside the placement transaction: re-check, write the bet and charge the stake. */
+function placeBetTx(tx, W, userId, req, priced, stake) {
+  if (one(tx, "shared_bets", "idempotency_key = {:k}", "", { k: req.key })) {
+    return one(tx, "shared_bets", "idempotency_key = {:k}", "", { k: req.key });
+  }
+  var placedAt = Date.now();
+  rejectIf(marketClosedError(tx, W, priced, placedAt));
+  if (W.getManagerTeam(tx, userId)) rejectIf(restriction(W.getManagerTeam(tx, userId), req.market, priced.fixture || null));
+  var rec = new Record(tx.findCollectionByNameOrId("shared_bets"));
+  betFields(userId, req, priced, stake, placedAt).forEach(function (f) {
+    rec.set(f[0], f[1]);
+  });
+  tx.save(rec);
+  credit(tx, userId, -stake, "bet_stake", "Stake: " + priced.label, rec.id + ":stake");
+  return rec;
+}
+
 /**
  * body: { market, fixtureId?, selection, stake, odds, requestId }
  */
 function placeBet($app, userId, body) {
   var W = ws();
-  var market = String(body.market || "");
-  var selection = String(body.selection || "");
-  var requestId = String(body.requestId || "").slice(0, 64);
-  if (!requestId) throw new BadRequestError("Missing request id");
-  var key = "bet:" + userId + ":" + requestId;
-  var prior = one($app, "shared_bets", "idempotency_key = {:k}", "", { k: key });
+  var req = betRequest(userId, body);
+  rejectIf(req.error);
+  var prior = one($app, "shared_bets", "idempotency_key = {:k}", "", { k: req.key });
   if (prior) return { bet: betPublic($app, prior), duplicate: true };
-
-  var vs = mkt.validStake(body.stake);
-  if (vs.error) throw new BadRequestError(vs.error);
-  var stake = vs.stake;
-  var confirmed = Number(body.odds);
-  if (!(confirmed >= 1.01)) throw new BadRequestError("Missing confirmed odds");
+  var terms = betTerms(body);
+  rejectIf(terms.error);
 
   W.tick($app, Date.now()); // resolve everything due before pricing
   var now = Date.now();
   var managed = W.getManagerTeam($app, userId);
-  var priced = null;
-
-  if (FIXTURE_MARKETS.indexOf(market) >= 0) {
-    var fx = $app.findRecordById("shared_fixtures", String(body.fixtureId || ""));
-    var why = restriction(managed, market, fx);
-    if (why) throw new BadRequestError(why);
-    var c = fixtureCtx($app, fx, now);
-    var found = mkt.findSelection(c.cat, market, selection);
-    if (found.closed) throw new BadRequestError(found.closed);
-    var m = found.market;
-    priced = {
-      odds: found.odds,
-      fixture: fx,
-      seq: c.seq,
-      label: c.card.home.abbreviation + " v " + c.card.away.abbreviation + " · " + m.title + ": " + found.sel.label,
-    };
-  } else if (WIDE_MARKETS.indexOf(market) >= 0) {
-    var why2 = restriction(managed, market, null);
-    if (why2) throw new BadRequestError(why2);
-    var wide = wideMarkets($app, userId);
-    var wm = wide.markets.filter(function (x) {
-      return x.key === market;
-    })[0];
-    if (!wm) throw new BadRequestError(market === "round_first" ? "This market closes at kick-off" : "Championship markets close when the Round of 16 kicks off");
-    var t = W.activeTournament($app);
-    var round = W.currentRound($app, t.id);
-    if (market === "semis") {
-      var odds = W.readJson(t, "odds_json", null);
-      var norm = mkt.normaliseSemis(selection, odds.quarters);
-      if (norm.error) throw new BadRequestError(norm.error);
-      selection = norm.ids.join(",");
-      var teams = W.teamMap($app);
-      priced = {
-        odds: semisPrice(odds, norm.ids),
-        round: round,
-        tournament: t,
-        label:
-          "Semi-finalists: " +
-          norm.ids
-            .map(function (id) {
-              return W.teamPublic(teams[id]).abbreviation;
-            })
-            .join(", "),
-      };
-    } else {
-      var s = wm.sel.filter(function (x) {
-        return x.id === selection;
-      })[0];
-      if (!s || !s.odds) throw new BadRequestError("Selection unavailable");
-      priced = { odds: s.odds, round: round, tournament: t, label: wm.title + ": " + s.label };
-    }
-    if (!priced.odds) throw new BadRequestError("Selection unavailable");
-  } else {
-    throw new BadRequestError("Unknown market");
-  }
-
-  if (priced.odds + 1e-9 < confirmed) {
-    var err = new BadRequestError("Odds changed to " + priced.odds.toFixed(2) + ". Review and confirm again.");
-    throw err;
-  }
+  var priced = priceBet($app, W, userId, req, managed, now);
+  rejectIf(oddsChangedError(priced.odds, terms.confirmed));
 
   var bet = null;
   $app.runInTransaction(function (tx) {
-    if (one(tx, "shared_bets", "idempotency_key = {:k}", "", { k: key })) {
-      bet = one(tx, "shared_bets", "idempotency_key = {:k}", "", { k: key });
-      return;
-    }
-    var placedAt = Date.now();
-    if (priced.fixture) {
-      // Nothing may have been published since we priced the market.
-      var cur = W.lastPublished(tx, priced.fixture.id, placedAt);
-      if ((cur ? cur.seq : 0) !== priced.seq) throw new BadRequestError("Match moved on — prices updated. Review and confirm again.");
-      var kick = W.parsePbDate(priced.fixture.get("scheduled_at"));
-      if (priced.fixture.get("status") === "scheduled" && placedAt >= kick) throw new BadRequestError("Kick-off in progress — try again in a moment.");
-    } else {
-      var r = tx.findRecordById("shared_rounds", priced.round.id);
-      if (r.get("status") !== "scheduled" || placedAt >= W.parsePbDate(r.get("scheduled_at"))) throw new BadRequestError("This market has closed");
-    }
-    if (ws().getManagerTeam(tx, userId)) {
-      var again = restriction(ws().getManagerTeam(tx, userId), market, priced.fixture || null);
-      if (again) throw new BadRequestError(again);
-    }
-    var rec = new Record(tx.findCollectionByNameOrId("shared_bets"));
-    rec.set("user", userId);
-    if (priced.fixture) {
-      rec.set("fixture", priced.fixture.id);
-      rec.set("round", priced.fixture.get("round"));
-      rec.set("tournament", priced.fixture.get("tournament"));
-    } else {
-      rec.set("round", priced.round.id);
-      rec.set("tournament", priced.tournament.id);
-    }
-    if (market === "winner" && priced.fixture) {
-      rec.set("selection_team", selection === "home" ? priced.fixture.get("home_team") : priced.fixture.get("away_team"));
-    }
-    if ((market === "champion" || market === "round_first") && selection) rec.set("selection_team", selection);
-    rec.set("market", market);
-    rec.set("selection", selection);
-    rec.set("label", priced.label + " @ " + priced.odds.toFixed(2));
-    rec.set("stake", stake);
-    rec.set("odds", priced.odds);
-    rec.set("status", "open");
-    rec.set("settled", false);
-    rec.set("placed_ms", placedAt);
-    rec.set("idempotency_key", key);
-    tx.save(rec);
-    credit(tx, userId, -stake, "bet_stake", "Stake: " + priced.label, rec.id + ":stake");
-    bet = rec;
+    bet = placeBetTx(tx, W, userId, req, priced, terms.stake);
   });
   return { bet: betPublic($app, bet), duplicate: false };
 }
@@ -614,5 +675,17 @@ if (typeof module !== "undefined") {
     settleSemis: settleSemis,
     settleChampion: settleChampion,
     credit: credit,
+    // Pure placement rules (#242), exported for unit tests.
+    rejectIf: rejectIf,
+    betRequest: betRequest,
+    betTerms: betTerms,
+    fixtureQuote: fixtureQuote,
+    wideClosedError: wideClosedError,
+    wideSelection: wideSelection,
+    semisPick: semisPick,
+    oddsChangedError: oddsChangedError,
+    fixtureBetClosed: fixtureBetClosed,
+    roundBetClosed: roundBetClosed,
+    betFields: betFields,
   };
 }

@@ -881,6 +881,132 @@ function updateTeamRecord(tx, teamId, patch) {
   tx.save(rec);
 }
 
+/** Pure: true when match state `ms` is missing or its progression already ran. */
+function progressionSettled(ms) {
+  return !ms || !!ms.get("progression_settled");
+}
+
+/** Pure: true while a fixture result is missing or not yet public at `now`. */
+function resultPending(r, now) {
+  return !r || r.at > now;
+}
+
+/** Pure: the shared_fixtures result fields, in write order, as [field, value] pairs. */
+function fixtureResultFields(r) {
+  return [
+    ["status", "finished"],
+    ["winner_team", r.winnerId],
+    ["score_home", r.sh],
+    ["score_away", r.sa],
+    ["shootout_home", r.soh],
+    ["shootout_away", r.soa],
+    ["decided_by", r.by],
+    ["finished_ms", Math.round(r.at)],
+  ];
+}
+
+/** Pure: one side's global_team_records increments for a finished fixture. */
+function teamRecordPatch(r, goalsFor, goalsAgainst, won, roundKey) {
+  var level = r.sh === r.sa;
+  return {
+    played: 1,
+    wins: !level && won ? 1 : 0,
+    draws: level ? 1 : 0,
+    losses: !level && !won ? 1 : 0,
+    goals_for: goalsFor,
+    goals_against: goalsAgainst,
+    shootout_wins: r.by === "pens" && won ? 1 : 0,
+    shootout_losses: r.by === "pens" && !won ? 1 : 0,
+    normal_time_wins: r.by === "normal" && won ? 1 : 0,
+    extra_time_wins: r.by === "aet" && won ? 1 : 0,
+    finals_reached: roundKey === "final" ? 1 : 0,
+  };
+}
+
+/** Pure: [teamId, patch] for home then away. */
+function teamRecordPatches(r, homeId, awayId, roundKey) {
+  return [
+    [homeId, teamRecordPatch(r, r.sh, r.sa, r.winnerId === homeId, roundKey)],
+    [awayId, teamRecordPatch(r, r.sa, r.sh, r.winnerId === awayId, roundKey)],
+  ];
+}
+
+/** Pure: the losing team of a decided fixture. */
+function loserOf(r, homeId, awayId) {
+  return r.winnerId === homeId ? awayId : homeId;
+}
+
+/** Pure: the match-summary extras of a v2 result from its published events. */
+function matchSummaryExtra(r, events) {
+  var st = r.state;
+  var n = events.length;
+  return {
+    events: legacyEvents(events),
+    wentExtraTime: r.by !== "normal",
+    wentShootout: r.by === "pens",
+    shootoutKicks: st.so
+      ? st.so.kicks.map(function (k, i) {
+          return { kickIndex: i + 1, team: k.side, player: k.taker, outcome: k.outcome === "goal" ? "goal" : k.outcome === "save" ? "save" : "miss" };
+        })
+      : [],
+    stats: namedStats(n ? events[n - 1].st.x : [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]], n ? events[n - 1].st.pos : 50),
+    players: { home: st.teams.home.players, away: st.teams.away.players },
+  };
+}
+
+function setFields(rec, fields) {
+  fields.forEach(function (f) {
+    rec.set(f[0], f[1]);
+  });
+}
+
+/** Fixture result, match state, team records and the loser's elimination. */
+function writeFixtureResult(tx, fx, ms, r, roundKey) {
+  var homeId = fx.get("home_team");
+  var awayId = fx.get("away_team");
+  setFields(fx, fixtureResultFields(r));
+  tx.save(fx);
+  ms.set("winner_team", r.winnerId);
+  ms.set("finalised", true);
+  ms.set("progression_settled", true);
+  tx.save(ms);
+  teamRecordPatches(r, homeId, awayId, roundKey).forEach(function (p) {
+    updateTeamRecord(tx, p[0], p[1]);
+  });
+  var loserId = loserOf(r, homeId, awayId);
+  var loser = tx.findRecordById("proball_teams", loserId);
+  loser.set("eliminated", true);
+  tx.save(loser);
+  return loserId;
+}
+
+/** Wear, rewards, the match summary with player records, and the fixture's bets. */
+function settleFixtureEffects(tx, fx, ms, r, roundKey, loserId, now) {
+  var tournamentId = fx.get("tournament");
+  if (!r.legacy) {
+    // Wear first, so an eliminated team's consolation energy restore wins.
+    mgmtMod.applyWearDelta(tx, r.state.teams.home.players);
+    mgmtMod.applyWearDelta(tx, r.state.teams.away.players);
+  }
+  mgmtMod.rewardFixture(tx, fx, ms, tournamentId, roundKey);
+  mgmtMod.rewardElimination(tx, loserId, roundKey, tournamentId);
+  var extra = r.legacy ? null : matchSummaryExtra(r, publishedEvents(tx, fx.id, 9e15, 0, 2000));
+  var sum = recMod.ensureMatchSummary(tx, fx, ms, roundKey, tournamentId, extra);
+  if (sum && sum.created) recMod.settlePlayerRecordsFromMatch(tx, fx, ms, extra);
+  betMod.settleFixtureBets(tx, fx, r, now);
+}
+
+function finaliseFixtureTx(tx, fixtureId, roundKey, now) {
+  var fx = tx.findRecordById("shared_fixtures", fixtureId);
+  var ms = one(tx, "match_states", "fixture = {:f}", "", { f: fixtureId });
+  if (progressionSettled(ms)) return false;
+  var r = resultOf(ms, fx);
+  if (resultPending(r, now)) return false;
+  var loserId = writeFixtureResult(tx, fx, ms, r, roundKey);
+  settleFixtureEffects(tx, fx, ms, r, roundKey, loserId, now);
+  return true;
+}
+
 /**
  * Finalise one fixture once its final whistle is public: fixture result, records,
  * elimination, rewards, wear, summaries and fixture bets — one transaction, once.
@@ -888,85 +1014,90 @@ function updateTeamRecord(tx, teamId, patch) {
 function finaliseFixture($app, fixtureId, roundKey, now) {
   var done = false;
   $app.runInTransaction(function (tx) {
-    var fx = tx.findRecordById("shared_fixtures", fixtureId);
-    var ms = one(tx, "match_states", "fixture = {:f}", "", { f: fixtureId });
-    if (!ms || ms.get("progression_settled")) return;
-    var r = resultOf(ms, fx);
-    if (!r || r.at > now) return;
-    var homeId = fx.get("home_team");
-    var awayId = fx.get("away_team");
-    var loserId = r.winnerId === homeId ? awayId : homeId;
-
-    fx.set("status", "finished");
-    fx.set("winner_team", r.winnerId);
-    fx.set("score_home", r.sh);
-    fx.set("score_away", r.sa);
-    fx.set("shootout_home", r.soh);
-    fx.set("shootout_away", r.soa);
-    fx.set("decided_by", r.by);
-    fx.set("finished_ms", Math.round(r.at));
-    tx.save(fx);
-    ms.set("winner_team", r.winnerId);
-    ms.set("finalised", true);
-    ms.set("progression_settled", true);
-    tx.save(ms);
-
-    var level = r.sh === r.sa;
-    [
-      [homeId, r.sh, r.sa, r.winnerId === homeId],
-      [awayId, r.sa, r.sh, r.winnerId === awayId],
-    ].forEach(function (s) {
-      updateTeamRecord(tx, s[0], {
-        played: 1,
-        wins: !level && s[3] ? 1 : 0,
-        draws: level ? 1 : 0,
-        losses: !level && !s[3] ? 1 : 0,
-        goals_for: s[1],
-        goals_against: s[2],
-        shootout_wins: r.by === "pens" && s[3] ? 1 : 0,
-        shootout_losses: r.by === "pens" && !s[3] ? 1 : 0,
-        normal_time_wins: r.by === "normal" && s[3] ? 1 : 0,
-        extra_time_wins: r.by === "aet" && s[3] ? 1 : 0,
-        finals_reached: roundKey === "final" ? 1 : 0,
-      });
-    });
-    var loser = tx.findRecordById("proball_teams", loserId);
-    loser.set("eliminated", true);
-    tx.save(loser);
-
-    var tournamentId = fx.get("tournament");
-    var extra = null;
-    if (!r.legacy) {
-      // Wear first, so an eliminated team's consolation energy restore wins.
-      mgmtMod.applyWearDelta(tx, r.state.teams.home.players);
-      mgmtMod.applyWearDelta(tx, r.state.teams.away.players);
-    }
-    mgmtMod.rewardFixture(tx, fx, ms, tournamentId, roundKey);
-    mgmtMod.rewardElimination(tx, loserId, roundKey, tournamentId);
-
-    if (!r.legacy) {
-      var events = publishedEvents(tx, fixtureId, 9e15, 0, 2000);
-      var st = r.state;
-      extra = {
-        events: legacyEvents(events),
-        wentExtraTime: r.by !== "normal",
-        wentShootout: r.by === "pens",
-        shootoutKicks: st.so
-          ? st.so.kicks.map(function (k, i) {
-              return { kickIndex: i + 1, team: k.side, player: k.taker, outcome: k.outcome === "goal" ? "goal" : k.outcome === "save" ? "save" : "miss" };
-            })
-          : [],
-        stats: namedStats(events.length ? events[events.length - 1].st.x : [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]], events.length ? events[events.length - 1].st.pos : 50),
-        players: { home: st.teams.home.players, away: st.teams.away.players },
-      };
-    }
-    var sum = recMod.ensureMatchSummary(tx, fx, ms, roundKey, tournamentId, extra);
-    if (sum && sum.created) recMod.settlePlayerRecordsFromMatch(tx, fx, ms, extra);
-    betMod.settleFixtureBets(tx, fx, r, now);
-    done = true;
+    done = finaliseFixtureTx(tx, fixtureId, roundKey, now);
   });
   if (done) log("fixture_finalised", { fixtureId: fixtureId });
   return done;
+}
+
+/** Pure: true when a legacy resume must not touch this round (see completeRound). */
+function resumeBlocked(round, t) {
+  return !round.get("progression_done") || round.get("status") !== "completed" || t.get("status") !== "active";
+}
+
+/** Pure: true when `latest` is `round`. */
+function isCurrentRound(latest, round) {
+  return !!latest && latest.id === round.id;
+}
+
+/**
+ * Pure: winners by slot, the latest finish time and the champion of a round whose
+ * fixtures are all finished with a winner; null otherwise (or with no fixtures).
+ */
+function roundTally(fixtures) {
+  var winners = {};
+  var finished = 0;
+  for (var i = 0; i < fixtures.length; i++) {
+    if (fixtures[i].get("status") !== "finished" || !fixtures[i].get("winner_team")) return null;
+    winners[fixtures[i].get("slot")] = fixtures[i].get("winner_team");
+    finished = Math.max(finished, fixtures[i].get("finished_ms") || 0);
+  }
+  if (!fixtures.length) return null;
+  return { fixtures: fixtures, winners: winners, finished: finished, champion: fixtures[0].get("winner_team") };
+}
+
+function roundClosable(tx, round, t, resume) {
+  if (!resume) return !round.get("progression_done");
+  if (resumeBlocked(round, t)) return false;
+  return isCurrentRound(currentRound(tx, t.id), round);
+}
+
+function markRoundCompleted(tx, round, finished, now) {
+  round.set("status", "completed");
+  round.set("progression_done", true);
+  round.set("completed_at", toPbDate(now));
+  round.set("finished_ms", finished);
+  tx.save(round);
+}
+
+function settleRoundMarkets(tx, round, t, fixtures) {
+  betMod.settleRoundFirst(tx, round, fixtures, true);
+  if (round.get("round_key") === "qf") betMod.settleSemis(tx, t, fixtures);
+}
+
+/** The final is decided: close the championship and schedule the next draw. */
+function closeTournament(tx, t, tally, now, T, resume) {
+  var champ = tally.champion;
+  t.set("status", "complete");
+  t.set("current_round", "complete");
+  t.set("champion_team", champ);
+  t.set("completed_at", toPbDate(tally.finished || now));
+  tx.save(t);
+  if (!resume) {
+    updateTeamRecord(tx, champ, { championships: 1 });
+    mgmtMod.rewardChampion(tx, champ, t.id);
+    recMod.awardChampionshipPlayers(tx, champ);
+  }
+  recMod.ensureTournamentSummary(tx, t, tally.fixtures);
+  betMod.settleChampion(tx, t, champ);
+  var world = one(tx, "world", "key = 'main'");
+  var nextStart = Math.max(tally.finished, now) + T.gapMs;
+  world.set("next_action_at", toPbDate(nextStart));
+  tx.save(world);
+  return { champion: champ, nextStart: nextStart };
+}
+
+function completeRoundTx(tx, roundId, now, T, resume) {
+  var round = tx.findRecordById("shared_rounds", roundId);
+  var t = tx.findRecordById("shared_tournaments", round.get("tournament"));
+  if (!roundClosable(tx, round, t, resume)) return null;
+  var tally = roundTally(fixturesOf(tx, round.id));
+  if (!tally) return null;
+  if (!resume) markRoundCompleted(tx, round, tally.finished, now);
+  var key = round.get("round_key");
+  settleRoundMarkets(tx, round, t, tally.fixtures);
+  if (tourneyMod.nextRoundKey(key)) return scheduleNextRound(tx, t, key, tally.winners, tally.finished, now, T);
+  return closeTournament(tx, t, tally, now, T, resume);
 }
 
 /**
@@ -986,55 +1117,7 @@ function finaliseFixture($app, fixtureId, roundKey, now) {
 function completeRound($app, roundId, now, T, resume) {
   var out = null;
   $app.runInTransaction(function (tx) {
-    var round = tx.findRecordById("shared_rounds", roundId);
-    var t = tx.findRecordById("shared_tournaments", round.get("tournament"));
-    if (resume) {
-      if (!round.get("progression_done") || round.get("status") !== "completed" || t.get("status") !== "active") return;
-      var latest = currentRound(tx, t.id);
-      if (!latest || latest.id !== round.id) return;
-    } else if (round.get("progression_done")) return;
-    var fixtures = fixturesOf(tx, round.id);
-    var winners = {};
-    var finished = 0;
-    for (var i = 0; i < fixtures.length; i++) {
-      if (fixtures[i].get("status") !== "finished" || !fixtures[i].get("winner_team")) return;
-      winners[fixtures[i].get("slot")] = fixtures[i].get("winner_team");
-      finished = Math.max(finished, fixtures[i].get("finished_ms") || 0);
-    }
-    if (!fixtures.length) return;
-    if (!resume) {
-      round.set("status", "completed");
-      round.set("progression_done", true);
-      round.set("completed_at", toPbDate(now));
-      round.set("finished_ms", finished);
-      tx.save(round);
-    }
-    var key = round.get("round_key");
-    betMod.settleRoundFirst(tx, round, fixtures, true);
-    if (key === "qf") betMod.settleSemis(tx, t, fixtures);
-    var nextKey = tourneyMod.nextRoundKey(key);
-    if (nextKey) {
-      out = scheduleNextRound(tx, t, key, winners, finished, now, T);
-      return;
-    }
-    var champ = fixtures[0].get("winner_team");
-    t.set("status", "complete");
-    t.set("current_round", "complete");
-    t.set("champion_team", champ);
-    t.set("completed_at", toPbDate(finished || now));
-    tx.save(t);
-    if (!resume) {
-      updateTeamRecord(tx, champ, { championships: 1 });
-      mgmtMod.rewardChampion(tx, champ, t.id);
-      recMod.awardChampionshipPlayers(tx, champ);
-    }
-    recMod.ensureTournamentSummary(tx, t, fixtures);
-    betMod.settleChampion(tx, t, champ);
-    var world = one(tx, "world", "key = 'main'");
-    var nextStart = Math.max(finished, now) + T.gapMs;
-    world.set("next_action_at", toPbDate(nextStart));
-    tx.save(world);
-    out = { champion: champ, nextStart: nextStart };
+    out = completeRoundTx(tx, roundId, now, T, resume);
   });
   if (out) log(resume ? "legacy_round_resumed" : "round_completed", { roundId: roundId, result: out });
   return out;
@@ -1149,90 +1232,136 @@ function tick($app, now) {
   return result;
 }
 
+/** Pure: when to draw the next championship (a fresh install opens the fixture window now). */
+function nextDrawAt(start, now, T) {
+  return Math.max(isNaN(start) ? now + T.windowMs : start, now + 1000);
+}
+
+/**
+ * Pure: the tick step for the current round — "repair" (missing), "wait" (not yet
+ * due), "kickoff", "resume" (completed, see completeRound), "live", or null (stop).
+ */
+function roundStep(round, now) {
+  var status = round ? round.get("status") : null;
+  if (!round) {
+    return "repair";
+  } else if (status === "scheduled" || status === "management") {
+    return now < parsePbDate(round.get("scheduled_at")) ? "wait" : "kickoff";
+  } else if (status === "completed") {
+    return "resume";
+  }
+  return status === "live" ? "live" : null;
+}
+
+/**
+ * Pure: what a live tick does with one fixture — "finalise" (pre-v2 fixtures were
+ * marked finished before their progression ran), "restart" (legacy match), "advance"
+ * (v2 match in play), "settle" (finalised match), or null (nothing to do).
+ */
+function fixtureTickAction(fx, ms) {
+  var action = null;
+  if (fx.get("status") === "finished") {
+    if (!fx.get("finished_ms")) action = "finalise";
+  } else if (ms && ms.get("finalised")) {
+    action = "settle";
+  } else if (ms && ms.get("sim_version") === 2) {
+    action = "advance";
+  } else if (ms) {
+    action = "restart";
+  }
+  return action;
+}
+
+function drawNextTournament($app, world, now, T, actions) {
+  // The next championship is drawn as soon as the previous one ends; its fixtures
+  // stay hidden (and closed to betting) until the fixture window opens.
+  var t = createTournament($app, nextDrawAt(nextStartMs(world), now, T));
+  if (t) actions.push("championship_created");
+  return t;
+}
+
+/** After a round closed (or resumed): false stops the tick. */
+function roundClosedStep($app, done, label, actions) {
+  if (!done) return false;
+  actions.push(label);
+  if (!done.champion) return true;
+  if (createTournament($app, done.nextStart)) actions.push("championship_created");
+  return false;
+}
+
+function repairStep($app, t, now, T, actions) {
+  try {
+    if (!repairMissingRound($app, t.id, now, T)) return false;
+  } catch (err3) {
+    log("round_repair_error", { tournamentId: t.id, message: String(err3).slice(0, 300) });
+    return false;
+  }
+  actions.push("round_repaired");
+  return true;
+}
+
+function kickoffStep($app, round, now, T, actions) {
+  if (kickOff($app, round.id, now, T)) actions.push("kickoff:" + round.get("round_key"));
+  return true;
+}
+
+function playFixture($app, fx, ms, round, now, advance, actions) {
+  var adv = advance ? advanceMatch($app, ms.id, round.id, now) : { finished: true };
+  betMod.settleNextGoal($app, fx.id, now);
+  if (adv.finished && finaliseFixture($app, fx.id, round.get("round_key"), now)) actions.push("final:" + fx.get("slot"));
+}
+
+function runFixtureAction($app, act, fx, ms, round, now, T, actions) {
+  if (act === "finalise") return finaliseFixture($app, fx.id, round.get("round_key"), now);
+  if (act === "restart") return restartLegacyMatch($app, ms, now + T.betweenMs, T);
+  if (act) playFixture($app, fx, ms, round, now, act === "advance", actions);
+}
+
+function tickFixture($app, fx, round, now, T, actions) {
+  try {
+    var ms = fx.get("status") === "finished" ? null : one($app, "match_states", "fixture = {:f}", "", { f: fx.id });
+    runFixtureAction($app, fixtureTickAction(fx, ms), fx, ms, round, now, T, actions);
+  } catch (err) {
+    log("tick_fixture_error", { fixtureId: fx.id, message: String(err).slice(0, 300) });
+  }
+}
+
+function liveStep($app, round, now, T, actions) {
+  var fixtures = fixturesOf($app, round.id);
+  var allDone = true;
+  for (var i = 0; i < fixtures.length; i++) {
+    if (fixtures[i].get("status") !== "finished") allDone = false;
+    tickFixture($app, fixtures[i], round, now, T, actions);
+  }
+  try {
+    betMod.settleRoundFirst($app, round, fixturesOf($app, round.id), false, now);
+  } catch (err2) {
+    log("tick_round_first_error", { message: String(err2).slice(0, 200) });
+  }
+  if (!allDone) return false;
+  return roundClosedStep($app, completeRound($app, round.id, now, T), "round_complete:" + round.get("round_key"), actions);
+}
+
+/** One step of the tick loop for the current round; false stops the loop. */
+function runRoundStep($app, t, now, T, actions) {
+  var round = currentRound($app, t.id);
+  var step = roundStep(round, now);
+  if (step === "repair") return repairStep($app, t, now, T, actions);
+  if (step === "kickoff") return kickoffStep($app, round, now, T, actions);
+  // Only a pre-v2 tail failure leaves a completed round as the current one.
+  if (step === "resume") return roundClosedStep($app, completeRound($app, round.id, now, T, true), "round_resumed:" + round.get("round_key"), actions);
+  return step === "live" && liveStep($app, round, now, T, actions);
+}
+
 function tickLocked($app, world, now) {
   var T = timing(world);
   var actions = [];
-  var t = activeTournament($app);
-
-  if (!t) {
-    // The next championship is drawn as soon as the previous one ends; its fixtures
-    // stay hidden (and closed to betting) until the fixture window opens.
-    var start = nextStartMs(world);
-    if (isNaN(start)) start = now + T.windowMs; // fresh install: open the fixture window now
-    t = createTournament($app, Math.max(start, now + 1000));
-    if (t) actions.push("championship_created");
-    if (!t) return { actions: actions };
-  }
+  var t = activeTournament($app) || drawNextTournament($app, world, now, T, actions);
+  if (!t) return { actions: actions };
   // #219: a championship whose odds could not be written after its draw gets them on a later tick.
   if (ensureOddsSafe($app, t.id)) actions.push("championship_odds");
-
   for (var guard = 0; guard < 6; guard++) {
-    var round = currentRound($app, t.id);
-    if (!round) {
-      try {
-        if (!repairMissingRound($app, t.id, now, T)) break;
-      } catch (err3) {
-        log("round_repair_error", { tournamentId: t.id, message: String(err3).slice(0, 300) });
-        break;
-      }
-      actions.push("round_repaired");
-      continue;
-    }
-    var status = round.get("status");
-    if (status === "scheduled" || status === "management") {
-      if (now < parsePbDate(round.get("scheduled_at"))) break;
-      if (kickOff($app, round.id, now, T)) actions.push("kickoff:" + round.get("round_key"));
-      continue;
-    }
-    if (status === "completed") {
-      // Only a pre-v2 tail failure leaves a completed round as the current one.
-      var resumed = completeRound($app, round.id, now, T, true);
-      if (!resumed) break;
-      actions.push("round_resumed:" + round.get("round_key"));
-      if (resumed.champion) {
-        if (createTournament($app, resumed.nextStart)) actions.push("championship_created");
-        break;
-      }
-      continue;
-    }
-    if (status !== "live") break;
-    var fixtures = fixturesOf($app, round.id);
-    var allDone = true;
-    for (var i = 0; i < fixtures.length; i++) {
-      var fx = fixtures[i];
-      try {
-        if (fx.get("status") === "finished") {
-          // Pre-v2 fixtures were marked finished before their progression ran.
-          if (!fx.get("finished_ms")) finaliseFixture($app, fx.id, round.get("round_key"), now);
-          continue;
-        }
-        allDone = false;
-        var ms = one($app, "match_states", "fixture = {:f}", "", { f: fx.id });
-        if (!ms) continue;
-        if (ms.get("sim_version") !== 2 && !ms.get("finalised")) {
-          restartLegacyMatch($app, ms, now + T.betweenMs, T);
-          continue;
-        }
-        var adv = ms.get("sim_version") === 2 && !ms.get("finalised") ? advanceMatch($app, ms.id, round.id, now) : { finished: true };
-        betMod.settleNextGoal($app, fx.id, now);
-        if (adv.finished && finaliseFixture($app, fx.id, round.get("round_key"), now)) actions.push("final:" + fx.get("slot"));
-      } catch (err) {
-        log("tick_fixture_error", { fixtureId: fx.id, message: String(err).slice(0, 300) });
-      }
-    }
-    try {
-      betMod.settleRoundFirst($app, round, fixturesOf($app, round.id), false, now);
-    } catch (err2) {
-      log("tick_round_first_error", { message: String(err2).slice(0, 200) });
-    }
-    if (!allDone) break;
-    var done = completeRound($app, round.id, now, T);
-    if (!done) break;
-    actions.push("round_complete:" + round.get("round_key"));
-    if (done.champion) {
-      if (createTournament($app, done.nextStart)) actions.push("championship_created");
-      break;
-    }
+    if (!runRoundStep($app, t, now, T, actions)) break;
   }
   return { actions: actions };
 }
@@ -2042,5 +2171,19 @@ if (typeof module !== "undefined") {
     toPbDate: toPbDate,
     applyBetweenRoundToWaiting: applyBetweenRoundToWaiting,
     BALANCE: BALANCE,
+    // Pure progression rules (#242), exported for unit tests.
+    progressionSettled: progressionSettled,
+    resultPending: resultPending,
+    fixtureResultFields: fixtureResultFields,
+    teamRecordPatch: teamRecordPatch,
+    teamRecordPatches: teamRecordPatches,
+    loserOf: loserOf,
+    matchSummaryExtra: matchSummaryExtra,
+    resumeBlocked: resumeBlocked,
+    isCurrentRound: isCurrentRound,
+    roundTally: roundTally,
+    nextDrawAt: nextDrawAt,
+    roundStep: roundStep,
+    fixtureTickAction: fixtureTickAction,
   };
 }
