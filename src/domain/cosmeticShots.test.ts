@@ -49,14 +49,20 @@ const { defaultStarters } = lib("tournament.js");
  * Issue #229 changes published danger only: full 9af045ea… → 9c4f9440…; outcome pin and step-state pin unchanged.
  * See docs/balance-229.md.
  * Issue #228 adds the current published stance (`cs`) only: full 9c4f9440… → 5f7b253e…; outcome and step-state pins unchanged.
+ * See docs/balance-228.md.
+ * Issue #213 (after #228) re-pins full 5f7b253e… → 7a1c41cd… and steps ec15ee3c… → 45a61059…: midfield passes are placed from the ball's spot, so pass `ball`/`from` and the
+ * state's `ball` move, and the cosmetic rate rises. Same draws: `pin` (tuples, scores, RNG count) is unchanged, and `unplaced` —
+ * the full payload and final state without those positions — is the pre-#213 engine's (#228 head).
  */
 const ORIGINAL = {
   /** engine.test.ts pin: event tuples + final score/winner/by/shootout/rc. Same constant, same projection. */
   pin: "daf66a03be69ba61ef446c362bb09a04681015b6681ccf064f401765de6fb9a8",
   /** Every field of every event plus the whole final state. */
-  full: "5f7b253e8cd2e79abf40a57eb88ddfe803cf7fffee6243d048ab63accb726d7f",
+  full: "7a1c41cd638d96e79ab6ec9fc54762cb15d6f31b9ddf038c5cd41b1f28961306",
+  /** `full` without the ball's positions (`ball`, `from`, `target` on events, `ball` in the final state): unchanged by #213. */
+  unplaced: "26f30180b06a156cf2f91b90460b9671358b28df22e24ff421a76c3dcaffb6cf",
   /** The whole match state after every step, saved and reloaded between steps, without `seq` and `lastAt`. */
-  steps: "ec15ee3cdb841300b010e19d4f0cab9f108107e3fa644f2ae5f560b36bd7845f",
+  steps: "45a61059b937cb9f71ba43caf5410dfcd0adaee9e1a65cb66ae82e612fd5f071",
 };
 
 type Ev = MatchEvent & { long?: number; high?: number };
@@ -107,12 +113,15 @@ describe("cosmetic attempts never change the real match (issue #73)", () => {
   it("200 seeds at an 8s snapshot: every real payload and final state match the pinned authoritative baseline", () => {
     const pin = [];
     const full = [];
+    const unplaced = [];
     for (const { st, events } of runs) {
       const { out, final } = project(events, st);
       pin.push({ tuples: out.map((x) => [x.seq, x.at, x.t, x.p, x.p2, x.st.sc, x.st.so]), final: { score: st.score, winner: st.winner, by: st.by, so: st.so, rc: st.rc } });
       full.push({ ev: out, final });
+      unplaced.push({ ev: out.map(({ ball: _b, from: _f, target: _t, ...rest }) => rest), final: { ...final, ball: undefined } });
     }
     expect(sha(pin), "engine.test.ts pin").toBe(ORIGINAL.pin);
+    expect(sha(unplaced), "real payload + final state without the ball's positions").toBe(ORIGINAL.unplaced);
     expect(sha(full), "full real payload + final state").toBe(ORIGINAL.full);
   }, 20000); // heavy deterministic test (~3 s alone) that times out at 5 s under full-suite parallel load
 
@@ -250,14 +259,14 @@ describe("cosmetic rows (issue #73)", () => {
     }
   });
 
-  // #217: more real attacking minutes leave fewer minutes with spare time, so the 8 s mean over these 200 seeds fell from 2.28 to 1.84
-  // (#218: 2.00). These matches run at the legacy 8 s snapshot (LIVE), not the 6 s live pace, where the mean is about 1.6.
-  it("spectacle stays moderate: about two extra attempts a match at an 8 s snapshot (real shots: about 20); none at a 1 s test pace", () => {
+  it("spectacle stays moderate: five to ten extra attempts a match at an 8 s snapshot (real shots: about 20); none at a 1 s test pace", () => {
+    // #213: midfield play now reaches the opposition half, where attempts are allowed, and the rate is 0.5 (was 0.3: about 2 a match
+    // after #217–#219). These matches run at the legacy 8 s snapshot (LIVE), not the 6 s live pace; the mean here is 6.81.
     const per = all.map((events) => events.filter((e) => cosmetic(e) && e.t === "shot").length);
     const mean = per.reduce((a, b) => a + b, 0) / per.length;
-    expect(mean).toBeGreaterThan(1.5);
-    expect(mean).toBeLessThan(4);
-    expect(Math.max(...per)).toBeLessThanOrEqual(15);
+    expect(mean).toBeGreaterThan(5);
+    expect(mean).toBeLessThan(10);
+    expect(Math.max(...per)).toBeLessThanOrEqual(18);
     for (let seed = 1000; seed < 1050; seed++) expect((eng.advanceTo(match(seed, eng.buildTiming(1000, 1)), 1e13) as Ev[]).some(cosmetic)).toBe(false);
   });
 });
