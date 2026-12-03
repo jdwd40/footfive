@@ -262,68 +262,165 @@ function ensureTournamentSummary($app, tournament, _fixturesMeta) {
   return rec;
 }
 
-function recordsOverview($app) {
+/** A career stat from a team's global record, 0 when there is no record or value. */
+function recordStat(r, key) {
+  return r ? r.get(key) || 0 : 0;
+}
+
+/** One records-table row for a team and its optional global record (managerName unset). */
+function teamRecordRow(team, r) {
+  var row = {
+    id: team.id,
+    name: team.get("name"),
+    grade: team.get("grade"),
+    badge_key: team.get("badge_key"),
+    primary_color: team.get("primary_color"),
+    managerId: team.get("manager") || null,
+    managerName: null,
+    championships: recordStat(r, "championships"),
+    wins: recordStat(r, "wins"),
+    draws: recordStat(r, "draws"),
+    losses: recordStat(r, "losses"),
+    played: recordStat(r, "played"),
+    goals_for: recordStat(r, "goals_for"),
+    goals_against: recordStat(r, "goals_against"),
+    shootout_wins: recordStat(r, "shootout_wins"),
+    shootout_losses: recordStat(r, "shootout_losses"),
+    treasury: team.get("treasury") != null ? team.get("treasury") : 0,
+  };
+  row.goal_diff = row.goals_for - row.goals_against;
+  row.win_pct = row.played
+    ? Math.round((row.wins / row.played) * 1000) / 10
+    : 0;
+  return row;
+}
+
+/** The manager's display name; "Manager" when it is blank or the user is missing. */
+function managerDisplayName($app, managerId) {
+  try {
+    return (
+      $app.findRecordById("users", managerId).get("display_name") ||
+      "Manager"
+    );
+  } catch (_) {
+    return "Manager";
+  }
+}
+
+/** Records-table rows for the first 20 teams, in sort order. */
+function teamRecordRows($app) {
   var teams = $app.findRecordsByFilter("proball_teams", "id != ''", "sort_order", 20, 0);
   var records = $app.findRecordsByFilter("global_team_records", "id != ''", "", 50, 0);
   var byTeam = {};
   for (var i = 0; i < (records || []).length; i++) {
     byTeam[records[i].get("team")] = records[i];
   }
-
-  var mostChamp = null;
-  var mostWins = null;
-  var mostGoals = null;
-  var bestDef = null;
-  var mostSO = null;
   var list = [];
-
   for (var t = 0; t < teams.length; t++) {
-    var team = teams[t];
-    var r = byTeam[team.id];
-    var row = {
-      id: team.id,
-      name: team.get("name"),
-      grade: team.get("grade"),
-      badge_key: team.get("badge_key"),
-      primary_color: team.get("primary_color"),
-      managerId: team.get("manager") || null,
-      managerName: null,
-      championships: r ? r.get("championships") || 0 : 0,
-      wins: r ? r.get("wins") || 0 : 0,
-      draws: r ? r.get("draws") || 0 : 0,
-      losses: r ? r.get("losses") || 0 : 0,
-      played: r ? r.get("played") || 0 : 0,
-      goals_for: r ? r.get("goals_for") || 0 : 0,
-      goals_against: r ? r.get("goals_against") || 0 : 0,
-      shootout_wins: r ? r.get("shootout_wins") || 0 : 0,
-      shootout_losses: r ? r.get("shootout_losses") || 0 : 0,
-      treasury: team.get("treasury") != null ? team.get("treasury") : 0,
-    };
-    row.goal_diff = row.goals_for - row.goals_against;
-    row.win_pct = row.played
-      ? Math.round((row.wins / row.played) * 1000) / 10
-      : 0;
-    if (row.managerId) {
-      try {
-        row.managerName =
-          $app.findRecordById("users", row.managerId).get("display_name") ||
-          "Manager";
-      } catch (_) {
-        row.managerName = "Manager";
-      }
-    }
+    var row = teamRecordRow(teams[t], byTeam[teams[t].id]);
+    if (row.managerId) row.managerName = managerDisplayName($app, row.managerId);
     list.push(row);
-    if (!mostChamp || row.championships > mostChamp.championships) mostChamp = row;
-    if (!mostWins || row.wins > mostWins.wins) mostWins = row;
-    if (!mostGoals || row.goals_for > mostGoals.goals_for) mostGoals = row;
-    if (
-      !bestDef ||
-      (row.played > 0 &&
-        (!bestDef.played || row.goals_against < bestDef.goals_against))
-    )
-      bestDef = row;
-    if (!mostSO || row.shootout_wins > mostSO.shootout_wins) mostSO = row;
   }
+  return list;
+}
+
+/** True when row beats the current leader on key (the first row always leads). */
+function leadsOn(best, row, key) {
+  return !best || row[key] > best[key];
+}
+
+/** Best defence: fewest goals conceded among teams that have played; earlier rows win ties. */
+function leadsDefence(best, row) {
+  return (
+    !best ||
+    (row.played > 0 &&
+      (!best.played || row.goals_against < best.goals_against))
+  );
+}
+
+/** The team highlight leaders over the records-table rows. */
+function teamLeaders(list) {
+  var leaders = { mostChamp: null, mostWins: null, mostGoals: null, bestDef: null, mostSO: null };
+  for (var t = 0; t < list.length; t++) {
+    var row = list[t];
+    if (leadsOn(leaders.mostChamp, row, "championships")) leaders.mostChamp = row;
+    if (leadsOn(leaders.mostWins, row, "wins")) leaders.mostWins = row;
+    if (leadsOn(leaders.mostGoals, row, "goals_for")) leaders.mostGoals = row;
+    if (leadsDefence(leaders.bestDef, row)) leaders.bestDef = row;
+    if (leadsOn(leaders.mostSO, row, "shootout_wins")) leaders.mostSO = row;
+  }
+  return leaders;
+}
+
+/** The active tournament and its round label, or null when none is active or the query fails. */
+function currentTournamentSummary($app) {
+  try {
+    var act = $app.findRecordsByFilter(
+      "shared_tournaments",
+      'status = "active"',
+      "-number",
+      1,
+      0,
+    );
+    if (act && act.length) {
+      return {
+        id: act[0].id,
+        number: act[0].get("number"),
+        round: act[0].get("current_round"),
+        roundLabel: tourneyMod.ROUND_LABELS[act[0].get("current_round")] || act[0].get("current_round"),
+      };
+    }
+  } catch (_) {}
+  return null;
+}
+
+/** Up to eight recent champions from summaries already sorted newest first. */
+function recentChampions(tournaments) {
+  var champions = [];
+  for (var c = 0; c < Math.min((tournaments || []).length, 8); c++) {
+    champions.push({
+      number: tournaments[c].get("number"),
+      champion: tournaments[c].get("champion_name"),
+      runnerUp: tournaments[c].get("runner_up_name"),
+      completedAt: tournaments[c].get("completed_at"),
+    });
+  }
+  return champions;
+}
+
+/** Card weight for the most-carded highlight: a red counts as two yellows. */
+function cardWeight(pr) {
+  return (pr.yellowCards || 0) + (pr.redCards || 0) * 2;
+}
+
+/** The player highlight leaders; the top scorer stands in when nobody has a championship lead. */
+function playerLeaders(players) {
+  var topPlayer = null;
+  var topScorer = null;
+  var mostCarded = null;
+  for (var pi = 0; pi < players.length; pi++) {
+    var pr = players[pi];
+    if (!topScorer || pr.goals > topScorer.goals) topScorer = pr;
+    if (!mostCarded || cardWeight(pr) > cardWeight(mostCarded)) mostCarded = pr;
+    if (!topPlayer || pr.championships > (topPlayer.championships || 0))
+      topPlayer = pr;
+  }
+  if (!topPlayer && topScorer) topPlayer = topScorer;
+  return { topPlayer: topPlayer, topScorer: topScorer, mostCarded: mostCarded };
+}
+
+/** Player leaders from the top scorers; all null when the player records cannot be read. */
+function playerHighlights($app) {
+  try {
+    return playerLeaders(listPlayerRecords($app, { leaders: true }));
+  } catch (_) {
+    return { topPlayer: null, topScorer: null, mostCarded: null };
+  }
+}
+
+function recordsOverview($app) {
+  var list = teamRecordRows($app);
+  var leaders = teamLeaders(list);
 
   // Permanent summaries are created at completion; the recent list is only a preview.
   var completedTournaments = $app.countRecords("tournament_summaries");
@@ -334,70 +431,23 @@ function recordsOverview($app) {
     20,
     0,
   );
-  var current = null;
-  try {
-    var act = $app.findRecordsByFilter(
-      "shared_tournaments",
-      'status = "active"',
-      "-number",
-      1,
-      0,
-    );
-    if (act && act.length) {
-      current = {
-        id: act[0].id,
-        number: act[0].get("number"),
-        round: act[0].get("current_round"),
-        roundLabel: tourneyMod.ROUND_LABELS[act[0].get("current_round")] || act[0].get("current_round"),
-      };
-    }
-  } catch (_) {}
-
-  var champions = [];
-  for (var c = 0; c < Math.min((tournaments || []).length, 8); c++) {
-    champions.push({
-      number: tournaments[c].get("number"),
-      champion: tournaments[c].get("champion_name"),
-      runnerUp: tournaments[c].get("runner_up_name"),
-      completedAt: tournaments[c].get("completed_at"),
-    });
-  }
-
-  var topPlayer = null;
-  var topScorer = null;
-  var mostCarded = null;
-  try {
-    var players = listPlayerRecords($app, { leaders: true });
-    for (var pi = 0; pi < players.length; pi++) {
-      var pr = players[pi];
-      if (!topScorer || pr.goals > topScorer.goals) topScorer = pr;
-      var cards =
-        (pr.yellowCards || 0) + (pr.redCards || 0) * 2;
-      var bestCards =
-        mostCarded
-          ? (mostCarded.yellowCards || 0) + (mostCarded.redCards || 0) * 2
-          : -1;
-      if (!mostCarded || cards > bestCards) mostCarded = pr;
-      if (!topPlayer || pr.championships > (topPlayer.championships || 0))
-        topPlayer = pr;
-    }
-    if (!topPlayer && topScorer) topPlayer = topScorer;
-  } catch (_) {}
+  var current = currentTournamentSummary($app);
+  var players = playerHighlights($app);
 
   return {
     currentTournament: current,
     completedTournaments: completedTournaments,
     highlights: {
-      mostChampionships: mostChamp,
-      mostWins: mostWins,
-      mostGoals: mostGoals,
-      bestDefence: bestDef,
-      mostShootoutWins: mostSO,
-      mostSuccessfulPlayer: topPlayer,
-      leadingScorer: topScorer,
-      mostCarded: mostCarded,
+      mostChampionships: leaders.mostChamp,
+      mostWins: leaders.mostWins,
+      mostGoals: leaders.mostGoals,
+      bestDefence: leaders.bestDef,
+      mostShootoutWins: leaders.mostSO,
+      mostSuccessfulPlayer: players.topPlayer,
+      leadingScorer: players.topScorer,
+      mostCarded: players.mostCarded,
     },
-    recentChampions: champions,
+    recentChampions: recentChampions(tournaments),
     teams: list,
   };
 }
@@ -1170,6 +1220,10 @@ if (typeof module !== "undefined") {
     ensureMatchSummary: ensureMatchSummary,
     ensureTournamentSummary: ensureTournamentSummary,
     recordsOverview: recordsOverview,
+    teamRecordRow: teamRecordRow,
+    teamLeaders: teamLeaders,
+    recentChampions: recentChampions,
+    playerLeaders: playerLeaders,
     listMatchArchive: listMatchArchive,
     matchArchivePage: matchArchivePage,
     listTournaments: listTournaments,
