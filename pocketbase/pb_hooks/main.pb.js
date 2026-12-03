@@ -392,6 +392,7 @@ routerAdd(
     try {
       return e.json(200, svc.liveView($app));
     } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
       console.log("[footfive] live: " + err);
       throw new BadRequestError("Live view unavailable");
     }
@@ -416,6 +417,7 @@ routerAdd(
     try {
       return e.json(200, svc.matchView($app, id, since, e.auth.id, through));
     } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
       console.log("[footfive] match: " + err);
       throw new NotFoundError("Match not found");
     }
@@ -431,6 +433,7 @@ routerAdd(
     try {
       return e.json(200, svc.worldSnapshot($app, e.auth.id));
     } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
       console.log("[footfive] world: " + err);
       throw new BadRequestError("World unavailable");
     }
@@ -443,7 +446,12 @@ routerAdd(
   "/api/footfive/teams",
   (e) => {
     const svc = require(`${__hooks}/lib/worldService.js`);
-    return e.json(200, { teams: svc.listTeams($app) });
+    try {
+      return e.json(200, { teams: svc.listTeams($app) });
+    } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
+      throw err;
+    }
   },
   $apis.requireAuth(),
 );
@@ -486,9 +494,11 @@ routerAdd(
   "/api/footfive/markets/{fixtureId}",
   (e) => {
     const bet = require(`${__hooks}/lib/bettingService.js`);
+    const svc = require(`${__hooks}/lib/worldService.js`);
     try {
       return e.json(200, bet.fixtureMarkets($app, e.auth.id, e.request.pathValue("fixtureId")));
     } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
       throw new NotFoundError("Fixture not found");
     }
   },
@@ -500,7 +510,13 @@ routerAdd(
   "/api/footfive/markets",
   (e) => {
     const bet = require(`${__hooks}/lib/bettingService.js`);
-    return e.json(200, bet.wideMarkets($app, e.auth.id));
+    const svc = require(`${__hooks}/lib/worldService.js`);
+    try {
+      return e.json(200, bet.wideMarkets($app, e.auth.id));
+    } catch (err) {
+      if (svc.isWorldUnavailable(err)) return e.json(503, svc.WORLD_UNAVAILABLE_BODY);
+      throw err;
+    }
   },
   $apis.requireAuth(),
 );

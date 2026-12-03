@@ -81,6 +81,10 @@ jobs:
         env:
           SQUAD_READS_PB_PORT: "8309"
         run: npm run test:squad-reads
+      - name: Read-only world projections (disposable PocketBase)
+        env:
+          WORLD_READS_PB_PORT: "8312"
+        run: npm run test:world-reads
       - name: Retention throughput and protections (disposable PocketBase)
         env:
           RETENTION_PB_PORT: "8311"
