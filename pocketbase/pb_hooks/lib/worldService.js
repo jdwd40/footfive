@@ -10,6 +10,15 @@
  * re-reads its rows inside a write transaction (SQLite serialises writers), so two
  * concurrent ticks cannot double-advance a match, double-settle or double-create.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
+var parsePbDate = pbUtil.parsePbDate;
+var one = pbUtil.one;
 var teamsMod, tourneyMod, eng, balMod, mgmtMod, recMod, oddsMod, mkt, betMod, logger;
 try {
   teamsMod = require(__hooks + "/lib/teams.js");
@@ -41,18 +50,6 @@ var ROUND_ORDER = tourneyMod.ROUND_ORDER;
 var BRACKET = tourneyMod.BRACKET;
 
 // ------------------------------------------------------------------ helpers
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
-}
-
-function parsePbDate(v) {
-  if (v == null || v === "") return NaN;
-  var s = String(v).trim().replace(" ", "T");
-  if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) s += "Z";
-  return new Date(s).getTime();
-}
 
 /** Legacy-tolerant JSON field reader (goja may hand back byte arrays). */
 function parseJson(val, fallback) {
@@ -127,11 +124,6 @@ function timing(world) {
     gapMinutes: gap,
     windowMinutes: win,
   };
-}
-
-function one($app, col, filter, sort, params) {
-  var rows = $app.findRecordsByFilter(col, filter, sort || "", 1, 0, params || {});
-  return rows && rows.length ? rows[0] : null;
 }
 
 function all($app, col, filter, sort, params, limit) {

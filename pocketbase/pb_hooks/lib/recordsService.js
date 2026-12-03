@@ -1,16 +1,19 @@
 /**
  * Shared records, match/tournament summaries, history APIs.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
+var listParam = pbUtil.listParam;
 var tourneyMod;
 try {
   tourneyMod = require(__hooks + "/lib/tournament.js");
 } catch (e) {
   tourneyMod = require("./tournament.js");
-}
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
 }
 
 function parseJson(v, fb) {
@@ -36,15 +39,6 @@ var ROUND_KEYS = ["r16", "qf", "sf", "final"];
 var DETAIL_PAGE = 100;
 
 /** A page/perPage query value: digits only, the default when empty (as admin users). */
-function listParam(v, def, max, msg) {
-  if (v == null || v === "") return def;
-  var s = String(v);
-  if (!/^\d{1,7}$/.test(s)) throw new BadRequestError(msg);
-  var n = parseInt(s, 10);
-  if (n < 1 || n > max) throw new BadRequestError(msg);
-  return n;
-}
-
 /** Bound clauses joined with AND, or null when there are none. */
 function allOf(parts, params) {
   return parts.length ? $dbx.exp(parts.join(" AND "), params) : null;

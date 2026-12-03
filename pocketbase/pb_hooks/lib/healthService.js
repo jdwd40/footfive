@@ -1,16 +1,18 @@
 /**
  * Public + admin health snapshots.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
 var recoveryMod;
 try {
   recoveryMod = require(__hooks + "/lib/recoveryService.js");
 } catch (e) {
   recoveryMod = require("./recoveryService.js");
-}
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
 }
 
 function publicHealth($app) {

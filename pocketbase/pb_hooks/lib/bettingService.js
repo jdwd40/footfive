@@ -8,6 +8,14 @@
  *   was computed, the bet is rejected with the new price (never silently worse).
  * - Repeating a request id returns the original bet (double-clicks, retries).
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var one = pbUtil.one;
+var pbDate = pbUtil.toPbDate;
 var wsMod, oddsMod, mkt, balMod;
 function ws() {
   if (!wsMod) {
@@ -32,17 +40,8 @@ var BALANCE = balMod.BALANCE;
 var FIXTURE_MARKETS = ["winner", "exact", "next_goal", "margin"];
 var WIDE_MARKETS = ["round_first", "champion", "semis"];
 
-function one($app, col, filter, sort, params) {
-  var rows = $app.findRecordsByFilter(col, filter, sort || "", 1, 0, params || {});
-  return rows && rows.length ? rows[0] : null;
-}
-
 function all($app, col, filter, sort, params, limit) {
   return $app.findRecordsByFilter(col, filter, sort || "", limit || 500, 0, params || {}) || [];
-}
-
-function pbDate(ms) {
-  return new Date(ms).toISOString().replace("T", " ").replace("Z", "") + "Z";
 }
 
 /** Apply a credit delta with a ledger row. Returns false if the key was already used. */

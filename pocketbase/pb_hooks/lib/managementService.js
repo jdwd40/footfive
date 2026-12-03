@@ -1,6 +1,15 @@
 /**
  * Squad management, team treasury, Command Charge, shop.
  */
+var pbUtil;
+try {
+  pbUtil = require(__hooks + "/lib/pbUtil.js");
+} catch (e) {
+  pbUtil = require("./pbUtil.js");
+}
+var toPbDate = pbUtil.toPbDate;
+var one = pbUtil.one;
+var parsePbDate = pbUtil.parsePbDate;
 var balMod, effMod, tourneyMod;
 try {
   balMod = require(__hooks + "/lib/balance.js");
@@ -22,19 +31,6 @@ var materialiseEnergy = effMod.materialiseEnergy;
 var materialiseCommandCharge = effMod.materialiseCommandCharge;
 var clamp = effMod.clamp;
 var defaultStarters = tourneyMod.defaultStarters;
-
-function toPbDate(d) {
-  var x = d instanceof Date ? d : new Date(d);
-  return x.toISOString().replace("T", " ").replace("Z", "") + "Z";
-}
-
-function parsePbDate(v) {
-  if (v == null || v === "") return NaN;
-  if (Object.prototype.toString.call(v) === "[object Date]") return v.getTime();
-  var s = String(v).trim().replace(" ", "T");
-  if (!/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) s += "Z";
-  return new Date(s).getTime();
-}
 
 function requireManagerTeam($app, userId) {
   var rows = $app.findRecordsByFilter(
@@ -166,8 +162,7 @@ function currentEnergy(playerRec, regenPerHour, now) {
 }
 
 function findCommandCharge($app, userId) {
-  var rows = $app.findRecordsByFilter("command_charge", "user = {:u}", "", 1, 0, { u: userId });
-  return rows && rows.length ? rows[0] : null;
+  return one($app, "command_charge", "user = {:u}", "", { u: userId });
 }
 
 /** The user's charge row; first use creates it full. Call inside a transaction. */
@@ -753,15 +748,7 @@ function commandChargeSpend($app, userId, action, playerId, fixtureId) {
 }
 
 function findNextManagedFixture($app, teamId) {
-  var rows = $app.findRecordsByFilter(
-    "shared_fixtures",
-    'status = "scheduled" && (home_team = {:t} || away_team = {:t})',
-    "scheduled_at",
-    1,
-    0,
-    { t: teamId },
-  );
-  return rows && rows.length ? rows[0] : null;
+  return one($app, "shared_fixtures", 'status = "scheduled" && (home_team = {:t} || away_team = {:t})', "scheduled_at", { t: teamId });
 }
 
 /**
