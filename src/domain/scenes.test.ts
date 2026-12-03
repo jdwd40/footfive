@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { penRefSpot, sample, sampleN, sceneFor, short, type Pt, type Scene } from "./scenes";
 import type { MatchEvent } from "../lib/pocketbase";
+import { FALLBACK_TIMING } from "./timing";
 
 const require = createRequire(import.meta.url);
 const lib = (f: string) => require(path.resolve(__dirname, "../../pocketbase/pb_hooks/lib/" + f));
@@ -305,9 +306,13 @@ describe("highlight scenes agree with the simulation", () => {
   it("setup scenes fill the engine's wait for the kick: taker places, walks back and settles; keeper bounces; the ref jogs in", () => {
     const setup = all.find((e) => e.t === "shootout_setup")!;
     const penSetup = all.find((e) => e.t === "penalty_setup")!;
-    expect(sceneFor(setup, [50, 32], 15000)!.ms).toBe(6000); // balance.js shootoutRevealMs, whatever the pace
-    expect(sceneFor(setup, [50, 32], 1000)!.ms).toBe(6000);
-    expect(sceneFor(penSetup, [50, 32], 15000)!.ms).toBe(5000); // balance.js penSetupMs
+    expect(sceneFor(setup, [50, 32], 15000)!.ms).toBe(6500); // fallback shootoutRevealMs (#235: the engine's 6.5 s setup-to-kick), whatever the pace
+    expect(sceneFor(setup, [50, 32], 1000)!.ms).toBe(6500);
+    expect(sceneFor(penSetup, [50, 32], 15000)!.ms).toBe(5000); // fallback penSetupMs
+    // #235: the published timing wins over the fallback.
+    const pub = { ...FALLBACK_TIMING, shootoutRevealMs: 3250, penSetupMs: 2500 };
+    expect(sceneFor(setup, [50, 32], 15000, undefined, 0, undefined, pub)!.ms).toBe(3250);
+    expect(sceneFor(penSetup, [50, 32], 15000, undefined, 0, undefined, pub)!.ms).toBe(2500);
     const s = sceneFor(setup, [50, 32], 15000)!;
     const at = (id: string, t: number) => sample(s.actors.find((a) => a.id === id)!.path, t);
     expect(sample(s.ball, 0.2)).toEqual([89, 32]); // ball placed by 20 % and left there

@@ -4,6 +4,7 @@
  * no request, no outcome, nothing the lagged pitch has not shown (the caller passes only the events up to the break on the pitch).
  */
 import type { LineupPlayer, MatchEvent, PubState, Side } from "../lib/pocketbase";
+import { FALLBACK_TIMING, type MatchTiming } from "./timing";
 
 /** The large break banner has the pitch to itself for this long (pitch time) before the summary docks it at the top. */
 export const SUMMARY_DELAY_MS = 5000;
@@ -11,11 +12,11 @@ export const SUMMARY_DELAY_MS = 5000;
 export const CARD_MS = 6000;
 /** Shortest card time when a short break has to fit all four. */
 const CARD_MIN_MS = 3000;
-/** Breaks that get a summary, with their real-time length (balance.js halfTimeMs / etBreakMs; full time has no end: it holds). */
-export const SUMMARY_BREAKS: Record<string, { kind: BreakKind; ms: number }> = {
-  half_time: { kind: "ht", ms: 30000 },
-  end_of_normal_time: { kind: "et", ms: 20000 },
-  match_end: { kind: "ft", ms: Infinity },
+/** Breaks that get a summary, with the published pause that is their real-time length (#235; full time has no end: it holds). */
+export const SUMMARY_BREAKS: Record<string, { kind: BreakKind; timing: "halfTimeMs" | "etBreakMs" | null }> = {
+  half_time: { kind: "ht", timing: "halfTimeMs" },
+  end_of_normal_time: { kind: "et", timing: "etBreakMs" },
+  match_end: { kind: "ft", timing: null },
 };
 export type BreakKind = "ht" | "et" | "ft";
 export const CARDS = ["stats", "shots", "goals", "players"] as const;
@@ -25,15 +26,17 @@ export type CardId = (typeof CARDS)[number];
  * Which summary card shows at pitch time `clock`, or null while the break banner has the pitch to itself (or this is no summary
  * break). A pure function of the pitch playhead, so a late join, a resumed tab or a clock jump lands straight on the right card.
  * `page` is the card on a narrow pitch (one at a time); `pair` the pair on a wide one (stats + shot map, then goals + players).
+ * `timing` (#235): the fixture's published pauses (`matchTiming`), so the summary ends exactly when the engine ends the break.
  */
-export function breakCard(cur: MatchEvent | null | undefined, clock: number): { kind: BreakKind; page: number; pair: number; cardMs: number } | null {
+export function breakCard(cur: MatchEvent | null | undefined, clock: number, timing: MatchTiming = FALLBACK_TIMING): { kind: BreakKind; page: number; pair: number; cardMs: number } | null {
   const b = cur ? SUMMARY_BREAKS[cur.t] : undefined;
   if (!cur || !b) return null;
+  const ms = b.timing ? timing[b.timing] : Infinity;
   const since = clock - cur.at - SUMMARY_DELAY_MS;
-  if (since < 0 || since >= b.ms - SUMMARY_DELAY_MS) return null;
-  const cardMs = Number.isFinite(b.ms) ? Math.max(CARD_MIN_MS, Math.min(CARD_MS, (b.ms - SUMMARY_DELAY_MS) / CARDS.length)) : CARD_MS;
+  if (since < 0 || since >= ms - SUMMARY_DELAY_MS) return null;
+  const cardMs = Number.isFinite(ms) ? Math.max(CARD_MIN_MS, Math.min(CARD_MS, (ms - SUMMARY_DELAY_MS) / CARDS.length)) : CARD_MS;
   // A break that ends holds its last card to the end; full time goes round again.
-  const n = Number.isFinite(b.ms) ? Math.min(CARDS.length - 1, Math.floor(since / cardMs)) : Math.floor(since / cardMs);
+  const n = Number.isFinite(ms) ? Math.min(CARDS.length - 1, Math.floor(since / cardMs)) : Math.floor(since / cardMs);
   return { kind: b.kind, page: n % CARDS.length, pair: Math.floor(n / 2) % 2, cardMs };
 }
 

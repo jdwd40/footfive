@@ -12,6 +12,7 @@ import { sampleN, sceneFor, withCoaching, type Pt, type Scene, type Stances } fr
 import { LINGER_MS, frameAt, playhead, reveal, sentOffAt, settle, smooth, type Frame, type PlayerStarts } from "../domain/sim";
 import { autoReplay, CATCHUP_SLACK_MS, replayStarted, type ReplayMemo } from "../domain/replay";
 import { breakCard, breakSummary, SUMMARY_BREAKS } from "../domain/breaks";
+import { matchTiming } from "../domain/timing";
 import { clockSeconds, countdown, eventClockTime, eventTime, minuteLabel, noteServerTime, phaseInfo, serverNow, useLive, useNow } from "../lib/live";
 import { footfiveApi, type FixtureCard as FixtureCardData, type MatchEvent, type MatchView, type PubState, type Side, type TickerItem } from "../lib/pocketbase";
 import { reportConnectionFail, reportConnectionOk } from "../hooks/useConnectionStatus";
@@ -226,6 +227,9 @@ export default function MatchPage() {
   const minuteMs = view?.fixture.minuteMs ?? 15000;
   const homeLabel = view?.fixture.home.abbreviation ?? "";
   const awayLabel = view?.fixture.away.abbreviation ?? "";
+  // #235: the fixture's saved engine pauses (fallbacks for an older response), keyed by value so an unchanged poll keeps the scenes.
+  const timingKey = JSON.stringify(view?.timing ?? null);
+  const timing = useMemo(() => matchTiming(JSON.parse(timingKey)), [timingKey]);
   const scenes = useMemo(() => {
     const m = new Map<number, Scene>();
     let prev: Pt = [50, 32];
@@ -233,13 +237,13 @@ export default function MatchPage() {
     let stances: Stances = {}; // #216: coaching stances published so far, for the late push of a side chasing the game
     for (const [i, e] of events.entries()) {
       stances = withCoaching(stances, e);
-      const s = sceneFor(e, prev, minuteMs, events[i + 1], lift, stances) ?? idleScene(e, prev); // a cross reads its own already-fetched header
+      const s = sceneFor(e, prev, minuteMs, events[i + 1], lift, stances, timing) ?? idleScene(e, prev); // a cross reads its own already-fetched header
       prev = s.ball[s.ball.length - 1];
       lift = sampleN(s.ballHeight, 1);
       m.set(e.seq, { ...s, caption: commentaryLine(events, i, { home: homeLabel, away: awayLabel }) });
     }
     return m;
-  }, [events, minuteMs, homeLabel, awayLabel]);
+  }, [events, minuteMs, homeLabel, awayLabel, timing]);
   // #206: each event's match minute, for the goal screen.
   const minutes = useMemo(() => new Map(events.map((e) => [e.seq, e.min])), [events]);
 
@@ -408,7 +412,7 @@ export default function MatchPage() {
   // #208: dead time on the pitch, all following the lagged playhead. In a summary break, once the big banner has had its moment, the
   // summary of the play shown so far (never while a late batch is fast-forwarded, nor over a replay). Before the first event is on
   // the pitch, the line-ups walk out.
-  const card = summary && replayCaption == null && !anim.behind ? breakCard(ph?.cur, anim.clock) : null;
+  const card = summary && replayCaption == null && !anim.behind ? breakCard(ph?.cur, anim.clock, timing) : null;
   const breakPanel = card && summary ? <BreakSummary key={summary.seq} summary={summary} page={card.page} pair={card.pair} home={fx.home} away={fx.away} /> : null;
   const preMatch = !ph && !st && view.lineups ? <PreMatch lineups={view.lineups} home={fx.home} away={fx.away} /> : null;
 
