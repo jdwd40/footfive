@@ -34,7 +34,7 @@ export type Scene = {
   kick?: MatchEvent["kick"];
   pens?: [number, number]; // shootout score after the event
   by?: MatchEvent["st"]["by"]; // how the match was won (match_end)
-  cam?: Cam; // set-piece window: the end a penalty or shootout is taken at, for the choreography (pen arc, no open-play spacing). Never a camera: the pitch is always drawn whole (#203)
+  setPieceGoal?: 0 | 100; // #234: the goal line a penalty or shootout is taken at, in canonical pitch x (before any change of ends): places the pen arc and skips open-play spacing. Nothing zooms to it: the pitch is always drawn whole (#203)
   flashAt?: number; // progress at which the result badge may show (default 0.62)
   impact?: Pt; // where the result happens (net, keeper's hands, post, out point); result scenes only
   tempo?: Tempo; // #105: phase-of-play pace for the movement around this event (never its timing)
@@ -110,12 +110,12 @@ export function tempoFor(e: MatchEvent, s: Scene): Tempo {
   return "normal";
 }
 export type Cam = [number, number, number, number];
-export const FULL_CAM: Cam = [-4, -3, 108, 77]; // the one fixed view (SVG viewBox); bottom margin reaches the tunnel at y=70
+export const FULL_CAM: Cam = [-4, -3, 108, 77]; // the one fixed view (SVG viewBox) of the live pitch, replays and the pre-match formation; bottom margin reaches the tunnel at y=70
 
 const GOAL_Y = 32;
 
 /** Goal line the side attacks. */
-export function goalX(side: Side) {
+export function goalX(side: Side): 0 | 100 {
   return side === "home" ? 100 : 0;
 }
 function toward(side: Side, d: number) {
@@ -146,16 +146,6 @@ function keeperSpot(defSide: Side): Pt {
 /** Where the referee stands for a penalty at goal `g`: the top corner of the box, clear of the ball path, the goal mouth, the run-up and the arc of waiting players. */
 export function penRefSpot(g: Side): Pt {
   return [goalX(g) + toward(g, -14), GOAL_Y - 13];
-}
-/** Window `w` wide centred on (cx, cy) at the full-pitch aspect, kept inside the full-pitch margins. */
-function camAt(cx: number, cy: number, w: number): Cam {
-  const [fx, fy, fw, fh] = FULL_CAM;
-  const h = (w * fh) / fw;
-  return [Math.max(fx, Math.min(fx + fw - w, cx - w / 2)), Math.max(fy, Math.min(fy + fh - h, cy - h / 2)), w, h];
-}
-/** Set-piece window for a penalty: 56 wide (the box and the goal fit) centred 12 in from the attacked goal line. Marks the end only; nothing zooms to it. */
-function penCam(g: Side): Cam {
-  return camAt(goalX(g) + toward(g, -12), GOAL_Y, 56);
 }
 /** Celebration spots by the nearest corner flag of the attacked end: scorer, mate 1, mate 2. */
 function huddle(atk: Side, y: number): [Pt, Pt, Pt] {
@@ -795,19 +785,19 @@ function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent,
           { id: "gk", side: def, keeper: true, path: walk(clampPt([gk[0] - toward(side, 4), GOAL_Y + 4]), gk, 0.4, 0.9) },
         ],
         flash: "pen",
-        cam: penCam(side),
+        setPieceGoal: goalX(side),
         impact: spot,
       };
     }
     case "shootout_end":
-      return { ...base, ms: 0, ball: [prevBall], actors: [{ id: "ref", side: "ref", path: [penRefSpot("home")] }], cam: penCam("home") };
+      return { ...base, ms: 0, ball: [prevBall], actors: [{ id: "ref", side: "ref", path: [penRefSpot("home")] }], setPieceGoal: goalX("home") };
     case "half_time":
     case "end_of_normal_time":
     case "et_half_time":
     case "shootout_start": {
       // Ball held where it was; the banner lives the whole break — real ms, whatever the pace, like the setup scenes.
       const BREAK: Record<string, number> = { half_time: 30000, end_of_normal_time: 20000, et_half_time: 10000, shootout_start: 10000 }; // matches balance.js halfTimeMs / etBreakMs / etHalfTimeMs / shootoutIntroMs
-      return { ...base, ms: BREAK[e.t], ball: [prevBall], actors: [], cam: e.t === "shootout_start" ? penCam("home") : undefined }; // shootout intro: frameAt choreographs it
+      return { ...base, ms: BREAK[e.t], ball: [prevBall], actors: [], setPieceGoal: e.t === "shootout_start" ? goalX("home") : undefined }; // shootout intro: frameAt choreographs it
     }
     case "match_end":
       return { ...base, ms: 5000, ball: [prevBall], actors: [] }; // full-time banner; the last event, so it holds
@@ -859,7 +849,7 @@ function setupScene(e: MatchEvent, prevBall: Pt): Scene {
       { id: "ref", side: "ref", path: [refSpot] }, // already on his spot (smoothing jogs him there from wherever he was) and still for the whole walk-up
     ],
     flash: "pen",
-    cam: penCam(g),
+    setPieceGoal: goalX(g),
     impact: spot,
   };
 }
@@ -908,7 +898,7 @@ function penaltyScene(e: MatchEvent, prevBall: Pt, outcome: string, d: ReturnTyp
     flash,
     flashAt: 0.75,
     keeper: pen.dive ? { pose: "dive", to: [gk[0], diveY], at: [0.5, 0.7, 1, 1.01] } : outcome === "save" ? { pose: "claim", to: strikeAt, at: [0.5, 0.7, 1, 1.01] } : undefined, // #205: at the strike, not before
-    cam: penCam(g),
+    setPieceGoal: goalX(g),
     focus: outcome === "goal" ? side : outcome === "save" ? def : null,
     impact: strikeAt,
   };

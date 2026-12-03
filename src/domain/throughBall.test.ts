@@ -156,9 +156,9 @@ describe("through balls are a runner beating his marker into space (FF-70)", () 
     expect({ key: s.key, seq: s.seq, side: s.side, who: s.who, caption: s.caption, score: s.score, phase: s.phase }).toEqual({
       key: `${e.seq}`, seq: e.seq, side: e.side, who: e.p, caption: e.text, score: e.st.sc, phase: e.st.ph,
     });
-    // A through ball is not a result or a contest: no badge, impact, WON IT cue, focus or camera move.
+    // A through ball is not a result or a contest: no badge, impact, WON IT cue, focus or set-piece end.
     expect(s.flash ?? null).toBeNull();
-    for (const k of ["impact", "won", "focus", "cam"] as const) expect(s[k], k).toBeUndefined();
+    for (const k of ["impact", "won", "focus", "setPieceGoal"] as const) expect(s[k], k).toBeUndefined();
     // FF-190: quicker than an ordinary pass at both live and broadcast pace.
     for (const ms of [5000, 8000, 15000]) expect(scene(e, ms).ms).toBeLessThan(sceneFor({ ...e, t: "pass" }, e.from as Pt, ms)!.ms);
     // The passer strikes it from where the engine put the ball.

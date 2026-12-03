@@ -1,9 +1,9 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { sample, sampleN, sceneFor, short, type Pt, type Scene } from "./scenes";
+import { penRefSpot, sample, sampleN, sceneFor, short, type Pt, type Scene } from "./scenes";
 import { DWELL_ADVANCE, DWELL_CARRY, DWELL_SPEED, DWELL_LANE, DWELL_LINE, DWELL_LINE_ATT, DWELL_MARK, DWELL_OVERLAP, DWELL_WING, dwellRate, FWD_BOX, FWD_LEAD, FWD_WIDTH, GAP, SCREEN_LEAD, frameAt, playhead, reveal, sentOffAt, settle, shapeAt, smooth, spaceOut, type Frame, type Player, type PlayerStarts } from "./sim";
-import type { LineupPlayer, MatchEvent } from "../lib/pocketbase";
+import type { LineupPlayer, MatchEvent, Side } from "../lib/pocketbase";
 
 const require = createRequire(import.meta.url);
 const lib = (f: string) => require(path.resolve(__dirname, "../../pocketbase/pb_hooks/lib/" + f));
@@ -152,6 +152,86 @@ describe("frameAt", () => {
     for (const p of arc) expect(Math.abs(p.x - 80)).toBeLessThan(8);
     for (let i = 1; i < arc.length; i++) expect(arc[i].side).not.toBe(arc[i - 1].side);
     expect(f).not.toHaveProperty("cam"); // #203: a frame carries no camera, so nothing can zoom to the box
+  });
+
+  describe("#234: penalties and the shootout at their canonical end, before and after the change of ends", () => {
+    const m = ms.find((x) => x.events.some((e) => e.t === "shootout_kick"))!;
+    const other = (side: Side): Side => (side === "home" ? "away" : "home");
+    const all = ms.flatMap((x) => x.events);
+    const pick = (t: string) => all.find((e) => e.t === t && (!t.startsWith("penalty_") || t === "penalty_awarded" || t === "penalty_setup" || e.pen))!;
+    const OUTCOMES = ["penalty_goal", "penalty_saved", "penalty_missed", "penalty_woodwork"].filter((t) => all.some((e) => e.t === t && e.pen));
+    const taker = (side: Side) => m.lineups[side].find((p) => p.starter && p.role !== "gk")!.name;
+    const keeper = (side: Side) => m.lineups[side].find((p) => p.starter && p.role === "gk")!.name;
+    const as = (t: string, side: Side, ph: string): MatchEvent => {
+      const e = pick(t);
+      const spot: Pt = [side === "home" ? 89 : 11, 32];
+      return { ...e, side, p: taker(side), p2: t === "penalty_awarded" ? undefined : keeper(other(side)), st: { ...e.st, ph }, ...(t === "penalty_awarded" ? { ball: spot } : {}) };
+    };
+    const frames = (e: MatchEvent, ts: number[]) => {
+      const s = sceneFor(e, [50, 32], 15000)!;
+      return { s, f: ts.map((t) => frameAt(s, t, m.lineups)) };
+    };
+    const minGap = (ps: Player[]) => Math.min(...ps.flatMap((p, i) => ps.slice(i + 1).map((q) => Math.hypot(p.x - q.x, p.y - q.y))));
+    /** Taker on the spot, keeper on his line, ref beside the box and the other eight spaced round the D: all at goal line `g`. */
+    const atEnd = (e: MatchEvent, g: 0 | 100, kicking: Side) => {
+      const { s, f } = frames(e, [0.5, 1]);
+      const label = `${e.t} ${kicking} ${e.st.ph}`;
+      expect(s.setPieceGoal, label).toBe(g);
+      const spot: Pt = [g === 100 ? 89 : 11, 32];
+      const ref = penRefSpot(g === 100 ? "home" : "away");
+      const mid = f[0];
+      const tk = mid.players.find((p) => p.name === e.p)!;
+      const gk = mid.players.find((p) => p.side === other(kicking) && p.gk)!;
+      expect(tk.side, label).toBe(kicking);
+      expect(Math.abs(tk.x - spot[0]), `${label} taker`).toBeLessThanOrEqual(e.t.endsWith("setup") ? 7 : 0.01); // at the spot (setup: his run-up, six back)
+      expect(Math.abs(gk.x - (g === 100 ? 97 : 3)), `${label} keeper`).toBeLessThan(0.01); // on his line
+      expect(Math.hypot(...([gk.x - g, gk.y - 32] as Pt))).toBeLessThan(5);
+      for (const fr of f) expect(fr.ref, `${label} ref`).toEqual(ref);
+      const D = g === 100 ? 80 : 20;
+      const arc = mid.players.filter((p) => p !== tk && p !== gk).sort((a, b) => a.y - b.y);
+      expect(arc, label).toHaveLength(8);
+      for (const p of arc) {
+        expect(Math.abs(p.x - D), `${label} ${p.name} on the D`).toBeLessThanOrEqual(4.01);
+        expect(Math.abs(p.x - g), `${label} ${p.name} outside the box`).toBeGreaterThan(16.5);
+      }
+      for (let i = 1; i < arc.length; i++) expect(arc[i].side, label).not.toBe(arc[i - 1].side);
+      expect(minGap(arc), `${label} spacing`).toBeGreaterThanOrEqual(GAP);
+      expect(minGap([...arc, tk, gk, { x: ref[0], y: ref[1] } as Player]), `${label} nobody on top of anyone`).toBeGreaterThan(3);
+      return f.map((fr) => fr.players.map((p) => [p.side, p.no, p.x, p.y]));
+    };
+
+    it.each(["home", "away"] as Side[])("%s penalty: award, setup and every outcome at the goal it attacks, in either half", (side) => {
+      const g = side === "home" ? 100 : 0;
+      expect(OUTCOMES.length).toBeGreaterThan(0);
+      for (const t of ["penalty_setup", ...OUTCOMES]) {
+        // Canonical positions do not depend on the half: Pitch reflects the drawing at the change of ends.
+        expect(atEnd(as(t, side, "second_half"), g, side), t).toEqual(atEnd(as(t, side, "first_half"), g, side));
+      }
+      for (const ph of ["first_half", "second_half"]) {
+        const { s, f } = frames(as("penalty_awarded", side, ph), [1]);
+        const spot: Pt = [side === "home" ? 89 : 11, 32];
+        expect(s.setPieceGoal).toBe(g);
+        const end = f[0];
+        expect(end.ref, `award ref ${ph}`).toEqual(penRefSpot(side)); // backs off to his spot before the walk-up
+        const gk = end.players.find((p) => p.side === other(side) && p.gk)!;
+        expect([gk.x, gk.y]).toEqual([side === "home" ? 97 : 3, 32]);
+        const fouled = end.players.find((p) => p.name === taker(side))!;
+        expect(Math.hypot(fouled.x - spot[0], fouled.y - spot[1]), `fouled player to the spot ${ph}`).toBeLessThan(4);
+        // Two team-mates close in on the spot exactly as choreographed (not pulled apart by open-play spacing), at the same end.
+        for (const id of ["t1", "t2"]) {
+          const to = sample(s.actors.find((a) => a.id === id)!.path, 1);
+          expect(Math.hypot(to[0] - spot[0], to[1] - spot[1]), `${id} ${ph}`).toBeLessThan(11);
+          expect(end.players.some((p) => p.side === side && p !== fouled && Math.hypot(p.x - to[0], p.y - to[1]) < 0.01), `${id} drawn there ${ph}`).toBe(true);
+        }
+      }
+    });
+
+    it.each(["home", "away"] as Side[])("shootout: %s kicks at the designated (x=100) end, setup and kick alike", (side) => {
+      for (const t of ["shootout_setup", "shootout_kick"]) atEnd(as(t, side, "shootout"), 100, side);
+      const { s, f } = frames(as("shootout_end", side, "shootout"), [0, 1]);
+      expect(s.setPieceGoal).toBe(100);
+      for (const fr of f) expect(fr.ref).toEqual(penRefSpot("home"));
+    });
   });
 
   it("drifts once the scene is over: players ease slowly with time, the ball stays put, nothing moves mid-scene (#106)", () => {
@@ -651,7 +731,8 @@ describe("frameAt", () => {
     const end = at(1);
     for (const p of end.players.filter((p) => p.gk)) expect(p.x).toBeGreaterThanOrEqual(90);
     expect(end.players.find((p) => p.gk && p.side === "home")!.y).toBeCloseTo(32, 3); // away kick first: the home keeper takes the line
-    for (const p of end.players.filter((p) => !p.gk)) expect(p.x - 1.7 - 3).toBeGreaterThanOrEqual(s.cam![0]); // whole circle + number inside the penalty window
+    expect(s.setPieceGoal).toBe(100); // #234: the shootout end, whichever side kicks first
+    for (const p of end.players.filter((p) => !p.gk)) expect(p.x).toBeGreaterThan(50); // in the shootout half
     for (const p of end.players.filter((p) => !p.gk)) expect(Math.abs(p.x - 58)).toBeLessThan(4); // halfway rows
     expect(end).not.toHaveProperty("cam");
     expect(end.ref).toEqual([86, 19]); // beside the box, off the spot and the ball path
@@ -725,7 +806,7 @@ describe("frameAt", () => {
       for (const e of mm.events) {
         const s = sceneFor(e, prev, 15000) ?? idle(e, prev);
         prev = s.ball[s.ball.length - 1];
-        if (s.cam || SKIP.has(s.type)) continue;
+        if (s.setPieceGoal !== undefined || SKIP.has(s.type)) continue;
         for (const t of [0, 0.5, 1, 1 + 1200 / Math.max(1, s.ms)]) {
           const f = frameAt(s, t, mm.lineups, undefined, 1000);
           if (touching(f, dwellers(s, t, f)).length) touch++;
@@ -1123,7 +1204,7 @@ describe("#189: role slots, width, the dwell's lanes and runs from where players
       for (const e of m.events) {
         const s = sceneFor(e, prev, 5000) ?? idle(e, prev);
         prev = s.ball[s.ball.length - 1];
-        if (s.cam || !s.ms) continue;
+        if (s.setPieceGoal !== undefined || !s.ms) continue;
         const plain0 = frameAt(s, 0, m.lineups);
         // Everyone drawn at their spot reflected through the centre spot: starts up to the far side of the pitch.
         const starts: PlayerStarts = Object.freeze(Object.fromEntries(plain0.players.map((p) => [p.side + ":" + p.no, Object.freeze([100 - p.x, 64 - p.y]) as unknown as Pt])));

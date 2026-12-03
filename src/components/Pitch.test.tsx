@@ -8,7 +8,7 @@ const home = { id: "h", name: "Home Town", abbreviation: "HOM", primary_color: "
 const away = { id: "a", name: "Away City", abbreviation: "AWY", primary_color: "#ff2d95" } as TeamPublic;
 const frame = (f: Partial<Frame>): Frame => ({ ball: [50, 32], lift: 0, players: [], ref: [40, 46], caption: "", flash: null, type: "pass", seq: 1, p: 0.1, ms: 1500, ...f });
 
-describe("Pitch penalty camera and shootout reveal", () => {
+describe("Pitch penalty view and shootout reveal", () => {
   it("never zooms: a penalty, a penalty goal and the shootout all draw the whole pitch; the box keeps the full-pitch aspect ratio (#203)", () => {
     const { container, rerender } = render(<Pitch frame={frame({ type: "penalty_awarded", flash: "pen", side: "home", p: 0.5 })} home={home} away={away} revealed />);
     const svg = container.querySelector("svg")!;
@@ -22,6 +22,22 @@ describe("Pitch penalty camera and shootout reveal", () => {
     expect(box.style.maxWidth).toContain("100vh - var(--pitch-chrome, 360px)");
     expect(svg.getAttribute("preserveAspectRatio")).toBe("xMidYMid meet");
     expect(svg.className.baseVal).toContain("h-full");
+  });
+  it("draws a home penalty at the end home attacks: the right in the first half, the left once the teams change ends (#234)", () => {
+    const players: Frame["players"] = [
+      { side: "home", name: "Tia Taker", no: 9, gk: false, x: 89, y: 32, hot: true },
+      { side: "away", name: "Kip Keeper", no: 1, gk: true, x: 97, y: 32, hot: true },
+    ];
+    const drawn = () => screen.getAllByTestId("player").map((n) => n.getAttribute("transform"));
+    const ref = () => screen.getByTestId("ref").getAttribute("transform");
+    const f = { type: "penalty_setup", flash: "pen" as const, side: "home" as const, players, ref: [86, 19] as [number, number], ball: [89, 32] as [number, number], p: 0.5 };
+    const { container, rerender } = render(<Pitch frame={frame({ ...f, phase: "first_half" })} home={home} away={away} revealed />);
+    expect(drawn()).toEqual(["translate(89 32)", "translate(97 32)"]);
+    expect(ref()).toBe("translate(86 19)");
+    rerender(<Pitch frame={frame({ ...f, phase: "second_half" })} home={home} away={away} revealed />);
+    expect(drawn()).toEqual(["translate(11 32)", "translate(3 32)"]);
+    expect(ref()).toBe("translate(14 19)");
+    expect(container.querySelector("svg")!.getAttribute("viewBox")).toBe("-4 -3 108 77");
   });
   it("tension strip names the kick and taker; GOAL reveals the pens score, SAVED! on a save, both gated by `revealed`", () => {
     const { rerender } = render(<Pitch frame={frame({ type: "shootout_setup", flash: "pen", side: "away", who: "Jo Striker", kick: { no: 3, sd: 0 }, pens: [2, 1] })} home={home} away={away} revealed />);
