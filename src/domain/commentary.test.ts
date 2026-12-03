@@ -181,7 +181,9 @@ const runs = SEEDS.map((seed) => {
   return { seed, st, events: eng.advanceTo(st, 1e13) as Ev[] };
 });
 const render = (events: Ev[]) => events.map((_, i) => line(events, i));
-const summary = (st: State, events: Ev[]) => ({ score: st.score, winner: st.winner, by: st.by, so: st.so, stats: st.stats, rc: st.rc, last: events.at(-1)?.st.x, goals: events.filter((e) => e.t === "goal" || e.t === "penalty_goal").map((e) => [e.seq, e.side, e.p]) });
+/** #215 half-chance rows (`hc`) take transport seqs too: a goal's seq as the pre-#215 stream numbered it (cosmetic tries kept). */
+const preHalfChanceSeq = (events: Ev[], e: Ev) => e.seq - events.filter((x) => x.hc && x.seq < e.seq).length;
+const summary = (st: State, events: Ev[]) => ({ score: st.score, winner: st.winner, by: st.by, so: st.so, stats: st.stats, rc: st.rc, last: events.at(-1)?.st.x, goals: events.filter((e) => e.t === "goal" || e.t === "penalty_goal").map((e) => [preHalfChanceSeq(events, e), e.side, e.p]) });
 /** Engine at the parent of this change (no engine file is touched by #84): score, winner, how, shootout, stats, RNG counter, published stats and scorers of all 200 seeds. */
 // #217 re-pin (408d73e7… → 0e9d0171…): the more-shots balance tuning intentionally changes seeded outcomes; see docs/balance-217.md.
 // #218 re-pin (0e9d0171… → b6e1cb08…): final-third turnovers add RNG draws and so change seeded outcomes; see docs/balance-218.md.
