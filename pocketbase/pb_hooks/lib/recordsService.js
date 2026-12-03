@@ -38,7 +38,6 @@ var ROUND_KEYS = ["r16", "qf", "sf", "final"];
 // Internal page size when a detail view reads every match of a tournament.
 var DETAIL_PAGE = 100;
 
-/** A page/perPage query value: digits only, the default when empty (as admin users). */
 /** Bound clauses joined with AND, or null when there are none. */
 function allOf(parts, params) {
   return parts.length ? $dbx.exp(parts.join(" AND "), params) : null;
