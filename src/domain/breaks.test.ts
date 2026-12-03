@@ -7,6 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { LineupPlayer, MatchEvent } from "../lib/pocketbase";
 import { breakCard, breakSummary, CARD_MS, formation, goalsOf, playerLine, shotMap, SUMMARY_DELAY_MS, topPlayers } from "./breaks";
+import { FALLBACK_TIMING } from "./timing";
 
 const require = createRequire(import.meta.url);
 const lib = (f: string) => require(path.resolve(__dirname, "../../pocketbase/pb_hooks/lib/" + f));
@@ -163,6 +164,19 @@ describe("break timing", () => {
     expect(breakCard(ft, 5000 + 4 * CARD_MS)).toMatchObject({ kind: "ft", page: 0 });
     expect(breakCard(ft, 3_600_000)).not.toBeNull();
     expect(breakCard(null, 0)).toBeNull();
+  });
+  it("runs on the fixture's published break lengths (#235): an accelerated half-time and extra-time break end when the engine ends them", () => {
+    const fast = { ...FALLBACK_TIMING, halfTimeMs: 15000, etBreakMs: 10000 };
+    const ht = ev("half_time", 0);
+    expect(breakCard(ht, 5000, fast)).toMatchObject({ kind: "ht", page: 0, cardMs: 3000 });
+    expect(breakCard(ht, 14999, fast)).toMatchObject({ page: 3 });
+    expect(breakCard(ht, 15000, fast)).toBeNull();
+    expect(breakCard(ht, 15000)).not.toBeNull(); // the fallback (an older response) keeps the normal-speed 30 s
+    const et = ev("end_of_normal_time", 0);
+    expect(breakCard(et, 9999, fast)).not.toBeNull();
+    expect(breakCard(et, 10000, fast)).toBeNull();
+    // A break too short for the banner's moment shows no summary at all.
+    expect(breakCard(ht, 5000, { ...FALLBACK_TIMING, halfTimeMs: 1000 })).toBeNull();
   });
 });
 

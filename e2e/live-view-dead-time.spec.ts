@@ -134,3 +134,57 @@ test("reduced motion at half-time: the summary comes on time, headed by the half
   await expect(page.getByTestId("break-summary")).toBeVisible();
   await expect(page.getByTestId("period-banner")).toHaveText("HALF-TIME · MC2 1–0 MET");
 });
+
+// #235: a fixture whose saved timing has a 15 s half-time (an accelerated pace). The pitch follows the published break, not a copy of
+// balance.js: four cards of 3 s from 5 s in, gone exactly when the engine's second half kicks off. The tests above carry no timing
+// (an older server) and keep the 30 s fallback.
+const FAST = { halfTimeMs: 15000, etBreakMs: 10000, etHalfTimeMs: 5000, penAwardMs: 2500, penSetupMs: 2500, shootoutIntroMs: 5000, shootoutRevealMs: 3250 };
+const FAST_SECOND = HT + FAST.halfTimeMs;
+
+test("a published 15 s half-time: the summary runs its cards inside the shorter break and the second half ends it on time", async ({ page }) => {
+  const requests = await mountMatch(page, HT - 2000, { timing: FAST });
+  const narrow = (await box(page, "pitch")).width < 520;
+  await until(page, HT + LAG + 2500);
+  await expect(page.getByTestId("period-banner")).toHaveText("HALF-TIME · MC2 1–0 MET");
+  await expect(page.getByTestId("break-summary")).toHaveCount(0);
+  await until(page, HT + LAG + 5500);
+  expect(await visibleCards(page)).toEqual(narrow ? ["stats"] : ["stats", "shots"]);
+  await until(page, HT + LAG + 11500);
+  expect(await visibleCards(page)).toEqual(narrow ? ["goals"] : ["goals", "players"]);
+  // Only the first half as shown: the second half's goals (already due a few seconds after this break) are not in it.
+  await page.getByRole("button", { name: "Show goals" }).click();
+  await expect(page.getByTestId("break-goal")).toHaveText(["25′MC2H. Striker1–0"]);
+  await until(page, HT + LAG + 14500);
+  await expect(page.getByTestId("break-summary")).toBeVisible();
+  // The engine's second half, 15 s after the whistle, ends the break on the lagged pitch.
+  await until(page, FAST_SECOND + LAG + 500);
+  await expect(page.getByTestId("break-summary")).toHaveCount(0);
+  await expect(page.getByTestId("period-banner")).toHaveText(/SECOND HALF/);
+  expect(requests.filter((r) => !KNOWN.includes(r.path)).map((r) => r.path)).toEqual([]);
+});
+
+test("a published 15 s half-time: a late join lands on the card for that moment, and a resumed tab jumps to the right one", async ({ page }) => {
+  await mountMatch(page, HT + LAG + 8500, { timing: FAST });
+  const narrow = (await box(page, "pitch")).width < 520;
+  await expect(page.getByTestId("break-summary")).toBeVisible();
+  expect(await visibleCards(page)).toEqual(narrow ? ["shots"] : ["stats", "shots"]);
+  // A suspended tab: the page clock jumps with timers held, then wakes straight onto the card for the new playhead.
+  await page.clock.fastForward(4000);
+  await page.clock.runFor(100);
+  expect(await visibleCards(page)).toEqual(narrow ? ["goals"] : ["goals", "players"]);
+  // ...and past the break's end: the second half, not a stale card.
+  await page.clock.fastForward(FAST_SECOND - HT - 12500 + 500);
+  await page.clock.runFor(100);
+  await expect(page.getByTestId("break-summary")).toHaveCount(0);
+  await expect(page.getByTestId("period-banner")).toHaveText(/SECOND HALF/);
+});
+
+test("reduced motion with a published 15 s half-time: the summary comes on time and leaves with the break", async ({ page }) => {
+  await mountMatch(page, HT + LAG + 11500, { reducedMotion: true, timing: FAST });
+  await expect(page.getByTestId("break-summary")).toBeVisible();
+  await expect(page.getByTestId("period-banner")).toHaveText("HALF-TIME · MC2 1–0 MET");
+  const narrow = (await box(page, "pitch")).width < 520;
+  expect(await visibleCards(page)).toEqual(narrow ? ["goals"] : ["goals", "players"]); // the published break's card, not the 30 s one
+  await until(page, FAST_SECOND + LAG + 500);
+  await expect(page.getByTestId("break-summary")).toHaveCount(0);
+});

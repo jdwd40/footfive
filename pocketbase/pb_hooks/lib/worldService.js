@@ -1604,6 +1604,7 @@ function matchView($app, fixtureId, sinceSeq, userId, throughMs) {
   var lineups = null;
   var coach = null;
   var sentOff = [];
+  var matchTiming = null;
   if (fx.get("status") !== "scheduled") {
     page = publishedEventPage($app, fixtureId, throughMs, sinceSeq);
     events = page.events;
@@ -1617,6 +1618,7 @@ function matchView($app, fixtureId, sinceSeq, userId, throughMs) {
     var ms = one($app, "match_states", "fixture = {:f}", "", { f: fixtureId });
     var st = ms && ms.get("sim_version") === 2 ? readJson(ms, "state_json", null) : null;
     if (st) {
+      matchTiming = eng.publicTiming(st.timing); // #235: the fixture's own saved pauses (durations only), so playback matches the engine
       lineups = { home: lineupPublic(st.teams.home.players), away: lineupPublic(st.teams.away.players) };
       if (side) {
         var c = st.coach && st.coach[side] ? st.coach[side] : { n: 0, last: 0 };
@@ -1646,6 +1648,7 @@ function matchView($app, fixtureId, sinceSeq, userId, throughMs) {
     eventsPage: { nextSeq: page.nextSeq, hasMore: page.hasMore, throughMs: page.throughMs },
     lineups: lineups,
     sentOff: sentOff,
+    timing: matchTiming,
     managedSide: side,
     coach: coach,
   };

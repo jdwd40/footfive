@@ -4,7 +4,7 @@
  * full time. Engine-shaped events (canonical coordinates: home attacks x = 100) at the live pace of 6000 ms per match minute.
  */
 import { expect, type Page } from "@playwright/test";
-import type { FixtureCard, LiveView, MatchEvent, MatchView, PubState, TeamPublic } from "../src/lib/pocketbase";
+import type { FixtureCard, LiveView, MatchEvent, MatchTiming, MatchView, PubState, TeamPublic } from "../src/lib/pocketbase";
 import { injectAuth } from "./helpers";
 
 export const START = Date.UTC(2030, 0, 1);
@@ -82,10 +82,20 @@ export const EVENTS: MatchEvent[] = (() => {
   });
 })();
 
+/**
+ * #235: the same match with a published timing snapshot whose half-time lasts `halfTimeMs` (an accelerated fixture): the second
+ * half and full time move with the engine's break. The original 30 s mock carries no timing, as an older server sends none.
+ */
+export function withHalfTime(halfTimeMs: number): MatchEvent[] {
+  const shift = halfTimeMs - (SECOND - HT);
+  return EVENTS.map((e) => (e.at > HT ? { ...e, at: e.at + shift } : e));
+}
+
 export type Req = { method: string; path: string; at: number };
 
 /** Mount the real MatchPage at `start` (page clock paused there) against the mocked API; returns the request log. */
-export async function mountMatch(page: Page, start: number, opts: { reducedMotion?: boolean; betTab?: "open" } = {}) {
+export async function mountMatch(page: Page, start: number, opts: { reducedMotion?: boolean; betTab?: "open"; timing?: Partial<MatchTiming> } = {}) {
+  const events = opts.timing?.halfTimeMs ? withHalfTime(opts.timing.halfTimeMs) : EVENTS;
   const user = { id: "deadtime208user", email: "deadtime208@example.invalid", display_name: "Dead time", role: "user", must_change_password: false };
   const token = `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString("base64url")}.${Buffer.from(JSON.stringify({ exp: 4102444800 })).toString("base64url")}.mock-signature`;
   const requests: Req[] = [];
@@ -111,7 +121,7 @@ export async function mountMatch(page: Page, start: number, opts: { reducedMotio
     const url = new URL(req.url());
     const now = await page.evaluate(() => Date.now());
     requests.push({ method: req.method(), path: url.pathname, at: now });
-    const published = EVENTS.filter((e) => e.at <= now);
+    const published = events.filter((e) => e.at <= now);
     const last = published.at(-1) ?? null;
     const status = !last ? "scheduled" : last.t === "match_end" ? "finished" : "live";
     const fixture = { id: "deadtime", slot: "a", index: 0, home: HOME, away: AWAY, status, kickoffAt: KICKOFF, minuteMs: MIN_MS, st: last?.st ?? null, at: last?.at ?? null, seq: last?.seq ?? 0, last: null, odds: null } as FixtureCard;
@@ -119,7 +129,7 @@ export async function mountMatch(page: Page, start: number, opts: { reducedMotio
     if (url.pathname === "/api/collections/users/auth-refresh") body = { token, record: user };
     else if (url.pathname === "/api/footfive/me") body = { ...user, credits: 1000 };
     else if (url.pathname === "/api/footfive/live") body = { serverTimeMs: now, paused: false, mode: "live", timing: { minuteMs: MIN_MS }, championship: null, round: { id: "r", key: "r16", label: "Round of 16", status: "live", scheduledAt: START, finishedAt: null }, fixtures: [fixture], bracket: [], ticker: [], champion: null, nextChampionshipAt: null } as unknown as LiveView;
-    else if (url.pathname === "/api/footfive/match/deadtime") body = { serverTimeMs: now, round: { id: "r", key: "r16", label: "Round of 16", status: "live" }, fixture, events: published.filter((e) => e.seq > Number(url.searchParams.get("since") ?? 0)), eventsPage: { nextSeq: last?.seq ?? 0, hasMore: false, throughMs: now }, lineups: LINEUPS, sentOff: [], managedSide: null, coach: null } satisfies MatchView;
+    else if (url.pathname === "/api/footfive/match/deadtime") body = { serverTimeMs: now, round: { id: "r", key: "r16", label: "Round of 16", status: "live" }, fixture, events: published.filter((e) => e.seq > Number(url.searchParams.get("since") ?? 0)), eventsPage: { nextSeq: last?.seq ?? 0, hasMore: false, throughMs: now }, lineups: LINEUPS, sentOff: [], ...(opts.timing ? { timing: opts.timing } : {}), managedSide: null, coach: null } satisfies MatchView;
     else if (url.pathname === "/api/footfive/bets/mine") body = { credits: 1000, bets: [], settledStaked: 0, settledReturned: 0, net: 0 };
     else if (url.pathname === "/api/footfive/markets/deadtime") {
       const sc = last?.st.sc ?? [0, 0];

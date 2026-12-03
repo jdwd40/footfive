@@ -141,6 +141,21 @@ export type LiveView = {
 
 export type LineupPlayer = { name: string; no: number; role: string; starter: boolean };
 
+/**
+ * #235: the fixture's saved engine pauses (real ms) that the live pitch plays through. Durations only; any key may be missing from an
+ * older server, and the whole object from a scheduled fixture (domain/timing.ts fills the gaps).
+ */
+export type MatchTiming = {
+  halfTimeMs: number;
+  etBreakMs: number;
+  etHalfTimeMs: number;
+  penAwardMs: number;
+  penSetupMs: number;
+  shootoutIntroMs: number;
+  /** A shootout kick's setup-to-kick wait. */
+  shootoutRevealMs: number;
+};
+
 export type MatchView = {
   serverTimeMs: number;
   round: { id: string; key: string; label: string; status: string };
@@ -149,6 +164,7 @@ export type MatchView = {
   eventsPage: { nextSeq: number; hasMore: boolean; throughMs: number };
   lineups: { home: LineupPlayer[]; away: LineupPlayer[] } | null;
   sentOff: Array<{ side: Side; p: string }>;
+  timing?: Partial<MatchTiming> | null;
   managedSide: Side | null;
   coach: { stance: string; pending: boolean; ai: boolean; used: number; max: number; cooldownUntil: number } | null;
 };

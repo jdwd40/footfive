@@ -91,6 +91,27 @@ function buildTiming(minuteMs, scale) {
   return t;
 }
 
+/**
+ * #235: the saved timing snapshot's pauses the live pitch plays through (breaks, the penalty award and setup, the shootout intro and
+ * each shootout kick's setup-to-kick wait), for the match response. Durations (ms) only, and only finite positive ones: a key the
+ * snapshot lacks is left out, so the client keeps its fallback for it.
+ */
+var PUBLIC_TIMING_KEYS = ["halfTimeMs", "etBreakMs", "etHalfTimeMs", "penAwardMs", "penSetupMs", "shootoutIntroMs", "shootoutRevealMs"];
+function publicTiming(T) {
+  if (!T || typeof T !== "object") return null;
+  var out = {};
+  var n = 0;
+  for (var i = 0; i < PUBLIC_TIMING_KEYS.length; i++) {
+    var k = PUBLIC_TIMING_KEYS[i];
+    var v = T[k];
+    if (typeof v === "number" && isFinite(v) && v > 0) {
+      out[k] = Math.round(v);
+      n++;
+    }
+  }
+  return n ? out : null;
+}
+
 function teamState(t) {
   var src = t.players || [];
   var players = [];
@@ -1831,6 +1852,7 @@ if (typeof module !== "undefined") {
     advanceTo: advanceTo,
     queueStance: queueStance,
     buildTiming: buildTiming,
+    publicTiming: publicTiming,
     goalRates: goalRates,
     inPlayModel: inPlayModel,
     shootoutDecided: shootoutDecided,

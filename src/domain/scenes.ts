@@ -6,6 +6,7 @@
  * them, so a scene's outcome always matches its event (a save is saved, a goal goes in, ...).
  */
 import type { MatchEvent, Side } from "../lib/pocketbase";
+import { FALLBACK_TIMING, type MatchTiming } from "./timing";
 
 export type Pt = [number, number];
 export type Actor = {
@@ -174,9 +175,11 @@ function head(e: MatchEvent) {
  * connects across scene boundaries. `next`: the following published event, if already fetched — only a cross reads it,
  * and only to put its own header's runner on his box point (see the cross scene); nothing of it reaches the scene's metadata.
  * `stances` (#216): the coaching stances published up to and including `e` (`withCoaching`), for the late push (`urge`).
+ * `timing` (#235): the fixture's published engine pauses (`matchTiming`): a break, the penalty award and setup, the shootout intro
+ * and a shootout setup last exactly that long, whatever the pace, so the engine's next event lands as the scene ends.
  */
-export function sceneFor(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent, prevLift = 0, stances?: Stances): Scene | null {
-  const s = build(e, prevBall, minuteMs, next, prevLift);
+export function sceneFor(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent, prevLift = 0, stances?: Stances, timing: MatchTiming = FALLBACK_TIMING): Scene | null {
+  const s = build(e, prevBall, minuteMs, next, prevLift, timing);
   // #214: the engine always plays a move's first pass 0.11 of a minute after its build-up. The build-up (a contest or a keeper's
   // distribution included) fits well inside that, so its ball is at the collector's feet before the pass starts: never cut off in
   // flight (the pass then had to set off from mid-air) and never still rolling at speed when the pass takes over.
@@ -309,7 +312,7 @@ function onLeg(a: Pt, b: Pt, p: Pt) {
   return u > 0 && u < 1 && perp < 2.5;
 }
 
-function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent, prevLift = 0): Scene | null {
+function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next: MatchEvent | undefined, prevLift: number, timing: MatchTiming): Scene | null {
   const d = pace(minuteMs);
   const side = (e.side || "home") as Side;
   const atk = side;
@@ -757,7 +760,7 @@ function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent,
       };
     }
     case "penalty_awarded": {
-      // Fills the engine's award wait (balance.js penAwardMs), whatever the pace: the fouled player is down (0–30 %), the ref
+      // Fills the engine's award wait (the published penAwardMs), whatever the pace: the fouled player is down (0–30 %), the ref
       // runs in and points to the spot as the ball goes there (30–55 %), the fouled player gets up to the spot, the offender
       // walks three away (55–80 %), two teammates close four on the spot and the keeper walks back to his line.
       const spot = (e.ball as Pt) || [goalX(side) + toward(side, -11), GOAL_Y];
@@ -774,7 +777,7 @@ function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent,
       const refSpot = penRefSpot(side);
       return {
         ...base,
-        ms: 5000,
+        ms: timing.penAwardMs,
         ball: walk(at, spot, 0.3, 0.55),
         actors: [
           { id: "fouled", side, label: short(e.p), path: walk(clampPt([at[0], at[1] + 1.5]), clampPt([spot[0] - toward(side, 3), spot[1] + 2]), 0.3, 0.6) },
@@ -795,15 +798,15 @@ function build(e: MatchEvent, prevBall: Pt, minuteMs: number, next?: MatchEvent,
     case "end_of_normal_time":
     case "et_half_time":
     case "shootout_start": {
-      // Ball held where it was; the banner lives the whole break — real ms, whatever the pace, like the setup scenes.
-      const BREAK: Record<string, number> = { half_time: 30000, end_of_normal_time: 20000, et_half_time: 10000, shootout_start: 10000 }; // matches balance.js halfTimeMs / etBreakMs / etHalfTimeMs / shootoutIntroMs
+      // Ball held where it was; the banner lives the whole break — the published pause, whatever the pace, like the setup scenes.
+      const BREAK: Record<string, number> = { half_time: timing.halfTimeMs, end_of_normal_time: timing.etBreakMs, et_half_time: timing.etHalfTimeMs, shootout_start: timing.shootoutIntroMs };
       return { ...base, ms: BREAK[e.t], ball: [prevBall], actors: [], setPieceGoal: e.t === "shootout_start" ? goalX("home") : undefined }; // shootout intro: frameAt choreographs it
     }
     case "match_end":
       return { ...base, ms: 5000, ball: [prevBall], actors: [] }; // full-time banner; the last event, so it holds
     case "penalty_setup":
     case "shootout_setup":
-      return setupScene(e, prevBall);
+      return setupScene(e, prevBall, timing);
     case "penalty_saved":
     case "penalty_missed":
     case "penalty_woodwork":
@@ -830,7 +833,7 @@ function keys(f: (t: number) => Pt, n = 20): Pt[] {
  * to the spot (0–20 %), walks six back (20–45 %) and settles with a breathing sway; the keeper bounces on his line;
  * the referee jogs in from twelve away to six beside the spot. Same geometry in-match and in shootouts.
  */
-function setupScene(e: MatchEvent, prevBall: Pt): Scene {
+function setupScene(e: MatchEvent, prevBall: Pt, timing: MatchTiming): Scene {
   const side = (e.side || "home") as Side;
   const def = other(side);
   const g = geomSide(e, side);
@@ -841,7 +844,7 @@ function setupScene(e: MatchEvent, prevBall: Pt): Scene {
   const place = (from: Pt, t: number) => lerp(from, spot, Math.min(1, t / 0.2));
   return {
     ...head(e),
-    ms: e.t === "shootout_setup" ? 6000 : 5000, // matches balance.js shootoutRevealMs / penSetupMs: the kick event lands when this ends
+    ms: e.t === "shootout_setup" ? timing.shootoutRevealMs : timing.penSetupMs, // the published setup-to-kick wait: the kick event lands when this ends
     ball: keys((t) => place(prevBall, t)),
     actors: [
       { id: "taker", side, label: short(e.p), path: keys((t) => (t < 0.2 ? place(clampPt(prevBall), t) : t < 0.45 ? lerp(spot, back, (t - 0.2) / 0.25) : [back[0], back[1] + 0.3 * Math.sin((2 * Math.PI * (t - 0.45)) / 0.2)])) },

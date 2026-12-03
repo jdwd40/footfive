@@ -17,7 +17,7 @@ const event = (seq: number, at = 1000 + Math.floor(seq / 2)): MatchEvent => ({
 const row = (id: string, data: Record<string, unknown>) => ({ id, get: (key: string) => data[key] });
 
 /** Honour the actual filters, ordering, offset and limit, including lookahead. No writes allowed. */
-function appFor(events: MatchEvent[], status = "live") {
+function appFor(events: MatchEvent[], status = "live", matchState: Record<string, unknown> | null = null) {
   const teams = Array.from({ length: 16 }, (_, i) => row(`team${i}`, { slug: `test${i}`, abbreviation: `T${i}` }));
   const fx = row("fx1", { round: "r1", status, home_team: "team0", away_team: "team1", scheduled_at: new Date(0).toISOString() });
   const round = row("r1", { round_key: "r16", status: "live" });
@@ -34,7 +34,7 @@ function appFor(events: MatchEvent[], status = "live") {
       if (name === "world") return [row("world", {})];
       if (name === "proball_teams") return filter.includes("manager") ? [] : teams;
       if (name === "global_team_records") return teams;
-      if (name === "match_states") return [];
+      if (name === "match_states") return matchState ? [row("ms1", { fixture: "fx1", sim_version: 2, state_json: JSON.stringify(matchState) })] : [];
       if (name !== "match_events") throw new Error(`Unexpected query ${name}`);
       let found = rows.filter((r) => r.get("fixture") === params.f && Number(r.get("at")) <= Number(params.n));
       if (filter.includes("seq >")) found = found.filter((r) => Number(r.get("seq")) > Number(params.s));
@@ -114,6 +114,21 @@ describe("retained match history cursor", () => {
     const v = world.matchView(appFor([], "finished"), "fx1", 0, "user");
     expect(v.events).toEqual([]);
     expect(v.eventsPage).toEqual({ nextSeq: 0, hasMore: false, throughMs: NOW });
+  });
+
+  it("publishes the fixture's saved timing snapshot as durations only (#235), and none for an older state or a scheduled fixture", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const eng = require(path.resolve(__dirname, "../../pocketbase/pb_hooks/lib/matchEngine.js"));
+    const players = [{ name: "P", no: 1, role: "gk", is_starter: true, attack: 50, defence: 50 }];
+    const st = (timing: unknown) => ({ timing, teams: { home: { players }, away: { players } }, seed: 99, rc: 7, so: null });
+    const saved = eng.buildTiming(6000, 2); // an accelerated fixture: its own saved pauses, not today's balance
+    const v = world.matchView(appFor([event(1)], "live", st(saved)), "fx1", 0, "user");
+    expect(v.timing).toEqual({ halfTimeMs: 15000, etBreakMs: 10000, etHalfTimeMs: 5000, penAwardMs: 2500, penSetupMs: 2500, shootoutIntroMs: 5000, shootoutRevealMs: 3250 });
+    expect(Object.values(v.timing!).every((x) => typeof x === "number")).toBe(true);
+    expect(JSON.stringify(v.timing)).not.toMatch(/seed|rc|minuteMs|goalPause|resultHold/);
+    expect(world.matchView(appFor([event(1)], "live", st(undefined)), "fx1", 0, "user").timing).toBeNull();
+    expect(world.matchView(appFor([event(1)], "live"), "fx1", 0, "user").timing).toBeNull();
   });
 
   it("preserves the settlement helper's latest tail and final stats beyond 2000 rows", () => {
