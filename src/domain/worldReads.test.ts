@@ -63,17 +63,14 @@ function fakeApp(tables: Record<string, Row[]>) {
       if (!r) throw new Error("sql: no rows in result set");
       return rec(name, r);
     },
-    findRecordsByFilter: (name: string, filter: string, _s: string, _l: number, _o: number, p: Record<string, string> = {}) => {
+    findRecordsByFilter: (name: string, filter: string, sort: string, _l: number, _o: number, p: Record<string, string> = {}) => {
       if (name === "world") return by("world", "key", "main");
       if (name === "shared_tournaments") return by(name, "status", filter.includes("active") ? "active" : "complete");
       if (name === "shared_rounds") return by(name, "tournament", p.t);
       if (name === "shared_fixtures" && filter.startsWith("round =")) return by(name, "round", p.r);
-      if (name === "shared_fixtures" && filter.includes("finished_ms")) {
-        const at = (r: FakeRecord) => Number(r.get("finished_ms"));
-        return by(name, "status", "finished").filter((r) => at(r) > Number(p.a) && at(r) <= Number(p.b)).sort((x, y) => at(y) - at(x));
-      }
       if (name === "match_events" && filter.includes("'goal'")) {
-        return by(name, "fixture", p.f).filter((r) => Number(r.get("at")) <= Number(p.n) && /^(penalty_)?goal$/.test(String(r.get("type"))));
+        const goals = by(name, "fixture", p.f).filter((r) => Number(r.get("at")) <= Number(p.n) && /^(penalty_)?goal$/.test(String(r.get("type"))));
+        return sort === "seq" ? goals.sort((x, y) => Number(x.get("seq")) - Number(y.get("seq"))) : goals;
       }
       if (filter.includes("manager = {:u}")) return by(name, "manager", p.u);
       if (filter.includes("team = {:t}")) return by(name, "team", p.t);
@@ -217,6 +214,33 @@ describe("public scoreboard: results and the final's goals", () => {
     expect(app.writes).toEqual([]);
   });
 
+  it("gives at most 16 results, from the current and the previous championship, and skips long finished rounds", () => {
+    vi.setSystemTime(BASE);
+    const db = tables();
+    db.shared_tournaments = [...db.shared_tournaments.filter((t) => t.id === "t1"), { id: "t0", number: 0, status: "complete" }];
+    db.shared_rounds = [
+      { id: "p0", tournament: "t0", round_key: "r16", status: "completed", finished_ms: BASE - 50 * MIN, scheduled_at: pbDate(BASE - 60 * MIN) },
+      { id: "p1", tournament: "t0", round_key: "final", status: "completed", finished_ms: BASE - 30 * MIN, scheduled_at: pbDate(BASE - 40 * MIN) },
+      { id: "r1", tournament: "t1", round_key: "r16", status: "live", scheduled_at: pbDate(BASE - 5 * MIN) },
+    ];
+    const ago = (n: number) => BASE - n * 1000;
+    db.shared_fixtures = [finished("skipped", "p0", ago(1)), ...[3, 1, 2].map((n) => finished(`last${n}`, "p1", ago(1000 + n))), ...Array.from({ length: 15 }, (_, i) => finished(`now${i}`, "r1", ago(100 - i)))];
+    const results = world.publicScoreboard(fakeApp(db))!.results as View[];
+    expect(results).toHaveLength(16);
+    expect(results[0]).toMatchObject({ id: "now14", round: "r16" });
+    expect(results[15]).toMatchObject({ id: "last1", round: "final" });
+    expect(results.map((r) => r.finishedAt)).toEqual(results.map((r) => r.finishedAt).sort((a, b) => Number(b) - Number(a)));
+  });
+
+  it("survives a goal whose stored data is null", () => {
+    vi.setSystemTime(BASE);
+    const db = tables();
+    db.shared_rounds = [{ id: "r1", tournament: "t1", round_key: "final", status: "live", scheduled_at: pbDate(BASE - MIN) }];
+    db.shared_fixtures = [{ ...db.shared_fixtures[0], status: "live" }];
+    db.match_events = [{ id: "g", fixture: "fx1", seq: 1, at: BASE - 5, type: "goal", data: "null" }];
+    expect((world.publicScoreboard(fakeApp(db))!.fixtures as View[])[0].goals).toEqual([{ seq: 1, at: BASE - 5, side: null, scorer: null, minute: null, penalty: false, score: null }]);
+  });
+
   it("lists the final's goals once they are public, and only the final's", () => {
     vi.setSystemTime(BASE);
     const db = tables();
@@ -225,7 +249,7 @@ describe("public scoreboard: results and the final's goals", () => {
     });
     db.shared_rounds = [{ id: "r1", tournament: "t1", round_key: "final", status: "live", scheduled_at: pbDate(BASE - MIN) }];
     db.shared_fixtures = [{ ...db.shared_fixtures[0], status: "live" }];
-    db.match_events = [goal("g1", 5, BASE - 20, "goal", "home", [1, 0]), goal("s", 6, BASE - 15, "save", "home", [1, 0]), goal("g2", 9, BASE, "penalty_goal", "away", [1, 1]), goal("g3", 12, BASE + 1, "goal", "home", [2, 1])];
+    db.match_events = [goal("g2", 9, BASE, "penalty_goal", "away", [1, 1]), goal("g1", 5, BASE - 20, "goal", "home", [1, 0]), goal("s", 6, BASE - 15, "save", "home", [1, 0]), goal("g3", 12, BASE + 1, "goal", "home", [2, 1])];
     const goals = () => (world.publicScoreboard(fakeApp(db))!.fixtures as View[])[0].goals;
     expect(goals()).toEqual([
       { seq: 5, at: BASE - 20, side: "home", scorer: "P5", minute: 5, penalty: false, score: { home: 1, away: 0 } },

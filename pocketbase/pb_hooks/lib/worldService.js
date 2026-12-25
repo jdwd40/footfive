@@ -1886,26 +1886,38 @@ function scoreboardCard($app, fx, teams, now, T) {
 var SCOREBOARD_RESULTS_MS = 45 * 60000; // how long a full-time result stays in `results`
 
 /**
- * Full-time results of the last while, newest first, across rounds. `fixtures` only
- * covers the current round, so a round's last result leaves it as soon as the next
- * round is drawn; an observer polling every few seconds would miss it.
+ * Full-time results of the last while, newest first, across the rounds of the current
+ * and the previous championship. `fixtures` only covers the current round, so a round's
+ * last result leaves it as soon as the next round is drawn; an observer polling every
+ * few seconds would miss it. Read round by round, which the (round, slot) index covers:
+ * finished fixtures are kept for good, so they must never be searched as a whole.
  */
-function scoreboardResults($app, teams, now) {
-  var rounds = {};
-  var rows = all($app, "shared_fixtures", "status = 'finished' && finished_ms > {:a} && finished_ms <= {:b}", "-finished_ms", { a: now - SCOREBOARD_RESULTS_MS, b: now }, 16);
-  return rows.map(function (fx) {
-    var rid = fx.get("round");
-    if (!rounds[rid]) rounds[rid] = $app.findRecordById("shared_rounds", rid);
-    var card = scoreboardCard($app, fx, teams, now, null);
-    return { id: fx.id, round: rounds[rid].get("round_key"), home: card.home, away: card.away, result: card.result, finishedAt: fx.get("finished_ms") };
+function scoreboardResults($app, tournaments, teams, now) {
+  var out = [];
+  tournaments.forEach(function (t) {
+    if (!t) return;
+    roundsOf($app, t.id).forEach(function (round) {
+      var done = round.get("finished_ms");
+      if (done && done <= now - SCOREBOARD_RESULTS_MS) return;
+      fixturesOf($app, round.id).forEach(function (fx) {
+        var at = fx.get("finished_ms");
+        if (fx.get("status") !== "finished" || !(at > now - SCOREBOARD_RESULTS_MS && at <= now)) return;
+        var card = scoreboardCard($app, fx, teams, now, null);
+        out.push({ id: fx.id, round: round.get("round_key"), home: card.home, away: card.away, result: card.result, finishedAt: at });
+      });
+    });
   });
+  out.sort(function (a, b) {
+    return b.finishedAt - a.finishedAt;
+  });
+  return out.slice(0, 16);
 }
 
 /** Goals of one fixture that are already public (at <= now), in order. Shootout kicks are not goals. */
 function scoreboardGoals($app, fixtureId, now) {
   var rows = all($app, "match_events", "fixture = {:f} && at <= {:n} && (type = 'goal' || type = 'penalty_goal')", "seq", { f: fixtureId, n: now }, 60);
   return rows.map(function (r) {
-    var ev = readJson(r, "data", {});
+    var ev = readJson(r, "data", {}) || {}; // stored JSON null decodes to null
     return {
       seq: r.get("seq"),
       at: r.get("at"),
@@ -1940,7 +1952,7 @@ function publicScoreboard($app) {
     champion: null,
     nextChampionshipAt: null,
     fixturesAt: null,
-    results: scoreboardResults($app, teams, now),
+    results: scoreboardResults($app, [t, last], teams, now),
   };
   var round = t ? currentRound($app, t.id) : null;
   var hidden = drawHidden(round, T, now);
