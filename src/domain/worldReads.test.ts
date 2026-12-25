@@ -68,6 +68,13 @@ function fakeApp(tables: Record<string, Row[]>) {
       if (name === "shared_tournaments") return by(name, "status", filter.includes("active") ? "active" : "complete");
       if (name === "shared_rounds") return by(name, "tournament", p.t);
       if (name === "shared_fixtures" && filter.startsWith("round =")) return by(name, "round", p.r);
+      if (name === "shared_fixtures" && filter.includes("finished_ms")) {
+        const at = (r: FakeRecord) => Number(r.get("finished_ms"));
+        return by(name, "status", "finished").filter((r) => at(r) > Number(p.a) && at(r) <= Number(p.b)).sort((x, y) => at(y) - at(x));
+      }
+      if (name === "match_events" && filter.includes("'goal'")) {
+        return by(name, "fixture", p.f).filter((r) => Number(r.get("at")) <= Number(p.n) && /^(penalty_)?goal$/.test(String(r.get("type"))));
+      }
       if (filter.includes("manager = {:u}")) return by(name, "manager", p.u);
       if (filter.includes("team = {:t}")) return by(name, "team", p.t);
       if (name === "proball_teams" || name === "global_team_records") return rows(name);
@@ -175,6 +182,57 @@ describe("shared draw visibility (existing world timing)", () => {
       world: true, match: true, wideMarkets: true, fixtureMarkets: true,
     });
     expect(app.writes).toEqual([]);
+  });
+});
+
+describe("public scoreboard: results and the final's goals", () => {
+  const team = (n: number) => ({ id: `team${n}`, name: `Team ${n}`, abbreviation: `T${n}` });
+  const finished = (id: string, round: string, ms: number, extra = {}) => ({
+    id, round, tournament: "t1", slot: id, bracket_index: 0, status: "finished", home_team: "team0", away_team: "team1", winner_team: "team0",
+    score_home: 2, score_away: 1, shootout_home: 0, shootout_away: 0, decided_by: "normal", finished_ms: ms, scheduled_at: pbDate(BASE), ...extra,
+  });
+
+  it("keeps a round's results after the next round is drawn, newest first, for 45 minutes", () => {
+    vi.setSystemTime(BASE);
+    const db = tables();
+    db.shared_rounds = [
+      { id: "r0", tournament: "t1", round_key: "sf", status: "completed", scheduled_at: pbDate(BASE - 20 * MIN) },
+      { id: "r1", tournament: "t1", round_key: "final", status: "scheduled", scheduled_at: pbDate(BASE + MIN) },
+    ];
+    db.shared_fixtures = [
+      finished("old", "r0", BASE - 45 * MIN),
+      finished("sf1", "r0", BASE - 3000),
+      finished("sf2", "r0", BASE - 1000, { score_away: 2, shootout_home: 4, shootout_away: 5, winner_team: "team1", decided_by: "pens" }),
+      finished("future", "r0", BASE + 1),
+      { id: "f", round: "r1", tournament: "t1", slot: "F", bracket_index: 0, status: "scheduled", home_team: "team0", away_team: "team2", scheduled_at: pbDate(BASE + MIN) },
+    ];
+    const app = fakeApp(db);
+    const board = world.publicScoreboard(app)!;
+    expect((board.fixtures as View[]).map((f) => f.id)).toEqual(["f"]);
+    expect((board.fixtures as View[])[0]).not.toHaveProperty("goals");
+    expect(board.results).toEqual([
+      { id: "sf2", round: "sf", home: team(0), away: team(1), finishedAt: BASE - 1000, result: { home: 2, away: 2, shootoutHome: 4, shootoutAway: 5, winner: "away", by: "pens" } },
+      { id: "sf1", round: "sf", home: team(0), away: team(1), finishedAt: BASE - 3000, result: { home: 2, away: 1, shootoutHome: 0, shootoutAway: 0, winner: "home", by: "normal" } },
+    ]);
+    expect(app.writes).toEqual([]);
+  });
+
+  it("lists the final's goals once they are public, and only the final's", () => {
+    vi.setSystemTime(BASE);
+    const db = tables();
+    const goal = (id: string, seq: number, at: number, type: string, side: string, sc: number[]): Row => ({
+      id, fixture: "fx1", seq, at, type, data: { t: type, side, p: `P${seq}`, min: seq, st: { sc } },
+    });
+    db.shared_rounds = [{ id: "r1", tournament: "t1", round_key: "final", status: "live", scheduled_at: pbDate(BASE - MIN) }];
+    db.shared_fixtures = [{ ...db.shared_fixtures[0], status: "live" }];
+    db.match_events = [goal("g1", 5, BASE - 20, "goal", "home", [1, 0]), goal("s", 6, BASE - 15, "save", "home", [1, 0]), goal("g2", 9, BASE, "penalty_goal", "away", [1, 1]), goal("g3", 12, BASE + 1, "goal", "home", [2, 1])];
+    const goals = () => (world.publicScoreboard(fakeApp(db))!.fixtures as View[])[0].goals;
+    expect(goals()).toEqual([
+      { seq: 5, at: BASE - 20, side: "home", scorer: "P5", minute: 5, penalty: false, score: { home: 1, away: 0 } },
+      { seq: 9, at: BASE, side: "away", scorer: "P9", minute: 9, penalty: true, score: { home: 1, away: 1 } },
+    ]);
+    db.shared_rounds[0].round_key = "sf";
+    expect(goals()).toBeUndefined();
   });
 });
 

@@ -1883,6 +1883,41 @@ function scoreboardCard($app, fx, teams, now, T) {
   return card;
 }
 
+var SCOREBOARD_RESULTS_MS = 45 * 60000; // how long a full-time result stays in `results`
+
+/**
+ * Full-time results of the last while, newest first, across rounds. `fixtures` only
+ * covers the current round, so a round's last result leaves it as soon as the next
+ * round is drawn; an observer polling every few seconds would miss it.
+ */
+function scoreboardResults($app, teams, now) {
+  var rounds = {};
+  var rows = all($app, "shared_fixtures", "status = 'finished' && finished_ms > {:a} && finished_ms <= {:b}", "-finished_ms", { a: now - SCOREBOARD_RESULTS_MS, b: now }, 16);
+  return rows.map(function (fx) {
+    var rid = fx.get("round");
+    if (!rounds[rid]) rounds[rid] = $app.findRecordById("shared_rounds", rid);
+    var card = scoreboardCard($app, fx, teams, now, null);
+    return { id: fx.id, round: rounds[rid].get("round_key"), home: card.home, away: card.away, result: card.result, finishedAt: fx.get("finished_ms") };
+  });
+}
+
+/** Goals of one fixture that are already public (at <= now), in order. Shootout kicks are not goals. */
+function scoreboardGoals($app, fixtureId, now) {
+  var rows = all($app, "match_events", "fixture = {:f} && at <= {:n} && (type = 'goal' || type = 'penalty_goal')", "seq", { f: fixtureId, n: now }, 60);
+  return rows.map(function (r) {
+    var ev = readJson(r, "data", {});
+    return {
+      seq: r.get("seq"),
+      at: r.get("at"),
+      side: ev.side || null,
+      scorer: ev.p || null,
+      minute: ev.min != null ? ev.min : null,
+      penalty: ev.t === "penalty_goal",
+      score: ev.st && ev.st.sc ? { home: ev.st.sc[0], away: ev.st.sc[1] } : null,
+    };
+  });
+}
+
 /**
  * Read-only scoreboard snapshot. Returns null when no schema/world exists —
  * the caller reports "unavailable" and nothing is created.
@@ -1905,6 +1940,7 @@ function publicScoreboard($app) {
     champion: null,
     nextChampionshipAt: null,
     fixturesAt: null,
+    results: scoreboardResults($app, teams, now),
   };
   var round = t ? currentRound($app, t.id) : null;
   var hidden = drawHidden(round, T, now);
@@ -1930,7 +1966,9 @@ function publicScoreboard($app) {
     finishedAt: round.get("finished_ms") || null,
   };
   view.fixtures = fixturesOf($app, round.id).map(function (fx) {
-    return scoreboardCard($app, fx, teams, now, T);
+    var card = scoreboardCard($app, fx, teams, now, T);
+    if (round.get("round_key") === "final" && fx.get("status") !== "scheduled") card.goals = scoreboardGoals($app, fx.id, now);
+    return card;
   });
   // Once the next draw is out the champion stays visible during the R16 window
   // (mirrors liveView's recentChampion).

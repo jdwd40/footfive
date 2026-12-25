@@ -12,6 +12,8 @@
  *   - scheduled (upcoming, no scores) → live (score + clock) → final →
  *     champion gap (hidden draw) → next announced draw transitions
  *   - shootout result shape (explicitly labelled synthetic fixture data)
+ *   - results: every one of a championship's 15 results is seen, whichever round is current
+ *   - the final's goals match its score
  *   - whitelist: no managers/user ids/attributes/treasury/model_json/odds ever
  *   - Cache-Control: no-store on live responses
  *
@@ -217,6 +219,19 @@ function validateShape(snap, label) {
     if (fx.minute !== null && (typeof fx.minute !== "number" || fx.minute < 0 || fx.minute > 120))
       return `${p}: fixture ${fx.id} minute out of range (${fx.minute})`;
   }
+  if (!Array.isArray(snap.results)) return `${p}: results not an array`;
+  for (const r of snap.results) {
+    if (!["r16", "qf", "sf", "final"].includes(r.round)) return `${p}: result ${r.id} bad round ${r.round}`;
+    if (typeof r.result?.home !== "number" || typeof r.finishedAt !== "number" || r.finishedAt > snap.serverTimeMs)
+      return `${p}: result ${r.id} malformed or from the future`;
+  }
+  if (snap.state === "live" && snap.round.key === "final") {
+    const [f] = snap.fixtures;
+    if (!Array.isArray(f.goals)) return `${p}: the live final lists no goals`;
+    const n = (side) => f.goals.filter((g) => g.side === side).length;
+    if (f.score && (n("home") !== f.score.home || n("away") !== f.score.away)) return `${p}: final goals ${n("home")}-${n("away")} do not match ${JSON.stringify(f.score)}`;
+    if (f.goals.some((g) => !g.scorer || g.at > snap.serverTimeMs)) return `${p}: final goal without scorer or from the future`;
+  }
   if (snap.state === "champion") {
     if (snap.fixtures.length !== 0) return `${p}: hidden draw leaked ${snap.fixtures.length} fixtures`;
     if (!snap.champion || !snap.champion.final || typeof snap.champion.final.score?.home !== "number")
@@ -310,6 +325,7 @@ async function main() {
     let sawAnnouncedAfterChampion = false;
     let shootoutChecked = false;
     let prevMinutes = new Map();
+    const resultRounds = new Map();
 
     while (Date.now() - t0 < CYCLE_BUDGET && !(sawChampion && sawAnnouncedAfterChampion && shootoutChecked)) {
       let snap;
@@ -327,6 +343,7 @@ async function main() {
         continue;
       }
       statesSeen.add(snap.state);
+      for (const r of snap.results || []) resultRounds.set(r.id, r.round);
       const err = validateShape(snap, snap.state);
       if (err && shapeErrors.length < 12) shapeErrors.push(err);
 
@@ -396,6 +413,8 @@ async function main() {
     ok(minuteProgression !== null, `match clock advanced publicly: ${JSON.stringify(minuteProgression)}`);
     if (lastGoalSeen) console.log("  ok - last-goal indicator observed:", JSON.stringify(lastGoalSeen));
     else console.log("  note - no goal landed exactly on a poll boundary (optional field, shape covered by contract)");
+    const perRound = ["r16", "qf", "sf", "final"].map((k) => [...resultRounds.values()].filter((v) => v === k).length);
+    ok(perRound.join() === "8,4,2,1", `every result of the championship was announced, by round: ${perRound}`);
     ok(sawChampion, "champion gap observed (hidden next draw, latest final shown)");
     ok(sawAnnouncedAfterChampion, "next R16 draw announced after the window (8 fixtures, both teams)");
     ok(shootoutChecked, "shootout result contract checked");
