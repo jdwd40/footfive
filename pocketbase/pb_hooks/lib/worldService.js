@@ -1887,15 +1887,19 @@ var SCOREBOARD_RESULTS_MS = 45 * 60000; // how long a full-time result stays in 
 
 /**
  * Full-time results of the last while, newest first, across the rounds of the current
- * and the previous championship. `fixtures` only covers the current round, so a round's
+ * championship and the two before it (30 results, so the newest 16 are always among
+ * them, however fast the world runs). `fixtures` only covers the current round, so a round's
  * last result leaves it as soon as the next round is drawn; an observer polling every
  * few seconds would miss it. Read round by round, which the (round, slot) index covers:
  * finished fixtures are kept for good, so they must never be searched as a whole.
  */
-function scoreboardResults($app, tournaments, teams, now) {
+function scoreboardResults($app, active, teams, now) {
   var out = [];
-  tournaments.forEach(function (t) {
-    if (!t) return;
+  var seen = {}; // a championship may complete between the two lookups
+  var complete = all($app, "shared_tournaments", 'status = "complete"', "-number", {}, 2);
+  (active ? [active] : []).concat(complete).forEach(function (t) {
+    if (seen[t.id]) return;
+    seen[t.id] = true;
     roundsOf($app, t.id).forEach(function (round) {
       var done = round.get("finished_ms");
       if (done && done <= now - SCOREBOARD_RESULTS_MS) return;
@@ -1952,7 +1956,7 @@ function publicScoreboard($app) {
     champion: null,
     nextChampionshipAt: null,
     fixturesAt: null,
-    results: scoreboardResults($app, [t, last], teams, now),
+    results: scoreboardResults($app, t, teams, now),
   };
   var round = t ? currentRound($app, t.id) : null;
   var hidden = drawHidden(round, T, now);

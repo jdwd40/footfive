@@ -63,9 +63,11 @@ function fakeApp(tables: Record<string, Row[]>) {
       if (!r) throw new Error("sql: no rows in result set");
       return rec(name, r);
     },
-    findRecordsByFilter: (name: string, filter: string, sort: string, _l: number, _o: number, p: Record<string, string> = {}) => {
+    findRecordsByFilter: (name: string, filter: string, sort: string, limit: number, _o: number, p: Record<string, string> = {}) => {
       if (name === "world") return by("world", "key", "main");
-      if (name === "shared_tournaments") return by(name, "status", filter.includes("active") ? "active" : "complete");
+      if (name === "shared_tournaments") {
+        return by(name, "status", filter.includes("active") ? "active" : "complete").sort((x, y) => Number(y.get("number")) - Number(x.get("number"))).slice(0, limit);
+      }
       if (name === "shared_rounds") return by(name, "tournament", p.t);
       if (name === "shared_fixtures" && filter.startsWith("round =")) return by(name, "round", p.r);
       if (name === "match_events" && filter.includes("'goal'")) {
@@ -230,6 +232,39 @@ describe("public scoreboard: results and the final's goals", () => {
     expect(results[0]).toMatchObject({ id: "now14", round: "r16" });
     expect(results[15]).toMatchObject({ id: "last1", round: "final" });
     expect(results.map((r) => r.finishedAt)).toEqual(results.map((r) => r.finishedAt).sort((a, b) => Number(b) - Number(a)));
+  });
+
+  it("loses nothing when a championship completes, and lists nothing twice if it completes mid-read", () => {
+    vi.setSystemTime(BASE);
+    const db = tables();
+    const round = (id: string, tournament: string, key: string): Row => ({ id, tournament, round_key: key, status: "completed", scheduled_at: pbDate(BASE - 30 * MIN) });
+    const seed = (status: string) => {
+      db.shared_tournaments = [
+        { ...db.shared_tournaments.find((t) => t.id === "t1")!, number: 3, status },
+        { id: "t0", number: 2, status: "complete" },
+        { id: "tx", number: 1, status: "complete" },
+      ];
+    };
+    db.shared_rounds = [round("b", "t1", "final"), round("a", "t0", "final")];
+    db.shared_fixtures = [...Array.from({ length: 15 }, (_, i) => finished(`b${i}`, "b", BASE - 1000 - i)), finished("a", "a", BASE - 20 * MIN)];
+    const ids = (app: ReturnType<typeof fakeApp>) => (world.publicScoreboard(app)!.results as View[]).map((r) => r.id);
+    seed("active");
+    const before = ids(fakeApp(db));
+    expect(before).toHaveLength(16);
+    expect(before[15]).toBe("a");
+    seed("complete");
+    expect(ids(fakeApp(db))).toEqual(before);
+    // The active lookup still sees it running, the next one already sees it complete.
+    seed("active");
+    const app = fakeApp(db);
+    const find = app.findRecordsByFilter;
+    app.findRecordsByFilter = (...args) => {
+      const out = find(...args);
+      if (args[0] === "shared_tournaments" && args[1].includes("active")) seed("complete");
+      return out;
+    };
+    const read = ids(app);
+    expect(new Set(read).size).toBe(read.length);
   });
 
   it("survives a goal whose stored data is null", () => {
