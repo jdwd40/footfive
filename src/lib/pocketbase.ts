@@ -1,7 +1,9 @@
-import PocketBase from "pocketbase";
+import PocketBase, { LocalAuthStore } from "pocketbase";
 import { POCKETBASE_URL } from "./config";
 
-export const pb = new PocketBase(POCKETBASE_URL);
+// Our own storage key: other PocketBase apps share this origin (jdwd40.com/ms), and under the
+// SDK's default "pocketbase_auth" each app's login overwrote the others'.
+export const pb = new PocketBase(POCKETBASE_URL, new LocalAuthStore("footfive_auth"));
 pb.autoCancellation(false);
 
 export type TeamPublic = {
@@ -253,6 +255,8 @@ export function resetRateLimitForTests() {
 }
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const LOGIN_PATH = "/api/footfive/auth/login";
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -276,6 +280,11 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       res = await request();
       if (res.status === 429) noteRateLimited(res.headers.get("Retry-After"), 1);
     }
+  }
+  // The server no longer accepts this session: end it, which leads to the login page, instead of
+  // leaving frozen scores up. Not for a refused login, nor for a token replaced in the meantime.
+  if (res.status === 401 && path !== LOGIN_PATH && pb.authStore.token === (headers.Authorization || "")) {
+    pb.authStore.clear();
   }
   if (!res.ok) {
     let msg = res.status === 429 ? "Too many requests — retry in a moment." : res.statusText;
@@ -589,7 +598,7 @@ export const footfiveApi = {
       body: JSON.stringify({ reason }),
     }),
   loginIdentity: (identity: string, password: string) =>
-    api<{ token: string; record: Record<string, unknown> }>("/api/footfive/auth/login", {
+    api<{ token: string; record: Record<string, unknown> }>(LOGIN_PATH, {
       method: "POST",
       body: JSON.stringify({ identity, password }),
     }),

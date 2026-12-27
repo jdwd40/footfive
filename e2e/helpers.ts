@@ -71,7 +71,7 @@ export async function injectAuth(page: Page, token: string, record: unknown) {
   await page.addInitScript(
     ([t, r]) => {
       localStorage.setItem(
-        "pocketbase_auth",
+        "footfive_auth",
         JSON.stringify({ token: t, record: r }),
       );
     },
