@@ -201,7 +201,7 @@ test.describe("security negative", () => {
     expect(dis.ok()).toBe(true);
     await page.reload();
     await expect(page).toHaveURL(/\/login/);
-    const stored = await page.evaluate(() => localStorage.getItem("pocketbase_auth"));
+    const stored = await page.evaluate(() => localStorage.getItem("footfive_auth"));
     expect(stored === null || !stored.includes(a.token)).toBe(true);
   });
 

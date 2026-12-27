@@ -3,7 +3,7 @@ import { loginViaUi, registerViaUi, expectNoHorizontalOverflow, apiLogin, PB } f
 
 async function persistedAuthToken(page: Page) {
   return page.evaluate(() => {
-    const raw = localStorage.getItem("pocketbase_auth");
+    const raw = localStorage.getItem("footfive_auth");
     if (!raw) return "";
     try {
       return String(JSON.parse(raw).token || "");
@@ -47,6 +47,31 @@ test.describe("auth", () => {
     await expect(page.getByTestId("login-form")).toBeVisible();
     await expect(page.getByRole("button", { name: "Log out", exact: true })).toHaveCount(0);
     expect(await persistedAuthToken(page)).toBe("");
+  });
+
+  test("another PocketBase app on the same origin cannot take over the session", async ({ page, context }) => {
+    await loginViaUi(page, "e2e_user_a@test.local", "testpass99");
+    await expect(page).toHaveURL(/\/live$/, { timeout: 20000 });
+    const token = await persistedAuthToken(page);
+    const other = await context.newPage();
+    await other.goto("/assets/arena-bg.jpg"); // same origin, without our app
+    await other.evaluate(() => localStorage.setItem("pocketbase_auth", JSON.stringify({ token: "x.y.z", record: { id: "someone-else" } })));
+    await page.bringToFront();
+    const ok = await page.waitForResponse((r) => r.url().endsWith("/api/footfive/live"), { timeout: 15000 });
+    expect(ok.status()).toBe(200);
+    expect(await persistedAuthToken(page)).toBe(token);
+    await expect(page).toHaveURL(/\/live$/);
+  });
+
+  test("a session the server refuses mid-visit goes to the login page", async ({ page }) => {
+    await loginViaUi(page, "e2e_user_a@test.local", "testpass99");
+    await expect(page).toHaveURL(/\/live$/, { timeout: 20000 });
+    await page.route("**/api/footfive/live", (r) => r.fulfill({ status: 401, json: { message: "The request requires valid record authorization token." } }));
+    await expect(page).toHaveURL(/\/login$/, { timeout: 20000 });
+    await expect(page.getByTestId("login-form")).toBeVisible();
+    await page.unroute("**/api/footfive/live");
+    await loginViaUi(page, "e2e_user_a@test.local", "testpass99");
+    await expect(page).toHaveURL(/\/live$/, { timeout: 20000 });
   });
 
   test("reject invalid login", async ({ page }) => {
